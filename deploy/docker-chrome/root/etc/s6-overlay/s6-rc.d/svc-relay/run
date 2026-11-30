@@ -3,6 +3,9 @@
 # user's ids through PUID/PGID), so the token and the traces it writes under
 # /data keep the owner the Mac-side CLI expects.
 export HOME=/config AI_BRIDGE_HOME=/data BRIDGE_BIND=0.0.0.0 BRIDGE_PORT=8765
+# Only this container's Chrome may be the extension: a bridge extension switched
+# on in the Mac's Chrome reaches the published port too and would take over.
+export BRIDGE_EXT_LOOPBACK_ONLY=1
 # /data is a bind mount from the Mac: it must exist and be writable by the image
 # user, or the relay could neither read its token nor write its traces.
 if ! s6-setuidgid abc sh -c 'test -d /data && test -w /data && { test ! -e /data/token || test -r /data/token; }'; then
