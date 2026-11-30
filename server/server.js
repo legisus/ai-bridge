@@ -28,6 +28,14 @@ const PORT = Number(process.env.BRIDGE_PORT || 8765);
 // compose file publishes the port on the host's loopback (docs/DOCKER.md).
 const BIND = process.env.BRIDGE_BIND || "127.0.0.1";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
+// BRIDGE_EXT_LOOPBACK_ONLY=1: only a browser on the relay's own host may be the
+// extension. The Chrome-in-Docker relay sets it: its Chrome connects over the
+// container's loopback, while anything arriving through the published port (a
+// bridge extension switched back on in the Mac's Chrome) comes from the Docker
+// gateway address. Without it that second extension and the container's one
+// supersede each other every second and commands land in either browser.
+const EXT_LOOPBACK_ONLY = /^(1|true|yes)$/i.test(process.env.BRIDGE_EXT_LOOPBACK_ONLY || "");
+const isLoopbackPeer = (addr) => { const a = String(addr || "").replace(/^::ffff:/i, ""); return a === "::1" || /^127\./.test(a); };
 
 function log(line) {
   const entry = `${new Date().toISOString()} ${line}\n`;
@@ -35,7 +43,7 @@ function log(line) {
   console.log(`[bridge] ${line}`);
 }
 
-function start({ port = PORT, bind = BIND } = {}) {
+function start({ port = PORT, bind = BIND, extLoopbackOnly = EXT_LOOPBACK_ONLY, peerAddress = (req) => req && req.socket && req.socket.remoteAddress } = {}) {
 const { token: TOKEN, created } = ensureToken();
 if (created) console.log(`[bridge] token generated at ${TOKEN_FILE} — the extension picks it up via the native host (npm run register-host), or paste it into Options`);
 
@@ -173,8 +181,10 @@ wss.on("listening", () => {
   log(`listening on ws://${bind}:${wss.address().port}${LOOPBACK.has(bind) ? "" : " — make sure only the host's loopback can reach this port"}`);
 });
 
-wss.on("connection", (sock) => {
+let lastRefusalLog = 0;
+wss.on("connection", (sock, req) => {
   let role = null;
+  const peer = peerAddress(req);
 
   sock.on("message", (data) => {
     let msg;
@@ -184,6 +194,12 @@ wss.on("connection", (sock) => {
     if (!role) {
       if (msg.type !== "auth" || msg.token !== TOKEN) {
         log(`auth failed (${msg.role || "unknown"})`);
+        return sock.close();
+      }
+      if (msg.role === "extension" && extLoopbackOnly && !isLoopbackPeer(peer)) {
+        // It retries every second: one log line per 10 minutes is enough.
+        if (Date.now() - lastRefusalLog > 600000) { lastRefusalLog = Date.now(); log(`extension refused: not a browser on this host (${peer || "unknown address"}); BRIDGE_EXT_LOOPBACK_ONLY is set`); }
+        try { sock.send(JSON.stringify({ type: "auth", ok: false, error: "this relay accepts only the browser on its own host" })); } catch {}
         return sock.close();
       }
       role = msg.role === "extension" ? "extension" : "cli";
@@ -273,4 +289,4 @@ return wss;
 }
 
 if (require.main === module) start();
-module.exports = { start };
+module.exports = { start, isLoopbackPeer };

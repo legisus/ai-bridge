@@ -197,6 +197,10 @@ bridge-transport change is merged and pulled.
 **The layout (decided): variant A — everything into the container.** The Mac extension
 is switched off; `bridge …` from any session, and every job, drives the Docker Chrome.
 The Mac's Chrome is never driven by the bridge, and there is no second relay on the Mac.
+The container's relay enforces this (`BRIDGE_EXT_LOOPBACK_ONLY=1` in its service script):
+it accepts an extension only from the container's own Chrome, so a bridge extension
+switched back on in the Mac's Chrome is refused (one "extension refused" line per ten
+minutes in `bridge.log`) instead of taking the connection over.
 The steps below are variant A.
 
 Variant B is kept here as an alternative that was **not built and not tested**: a second
