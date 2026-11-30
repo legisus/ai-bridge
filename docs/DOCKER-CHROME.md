@@ -2,7 +2,8 @@
 
 One container with **Google Chrome**, the AI Browser Bridge extension and the relay.
 The jobs and the CLI stay on the Mac and reach the relay through a loopback port; the
-Mac's own Chrome is no longer driven by anything. Design:
+Mac's own Chrome is not driven through it (it can have a relay of its own: "The Mac's own
+Chrome: a second relay" below). Design:
 `docs/superpowers/specs/2026-11-26-docker-chrome-design.md`.
 
 This is the opposite of `docs/DOCKER.md` (agent in the container, Chrome on the host).
@@ -203,14 +204,12 @@ switched back on in the Mac's Chrome is refused (one "extension refused" line pe
 minutes in `bridge.log`) instead of taking the connection over.
 The steps below are variant A.
 
-Variant B is kept here as an alternative that was **not built and not tested**: a second
-relay on the Mac for ad-hoc work. The Mac extension stays but moves off port 8765 to its
-own relay (`AI_BRIDGE_HOME=~/.ai-browser-bridge-mac BRIDGE_PORT=8770 node
-server/server.js`), with that relay's token and port 8770 pasted into the extension's
-Options; sessions that want the Mac's Chrome set those two variables. The helper allows
-it — a host relay that works in another state directory does not block production `up`
-— but nothing else about it has been exercised. It differs from A in step 6 and in the
-rollback.
+Variant B adds a second relay on the Mac for the Mac's own Chrome: the Mac extension
+stays on and moves off port 8765 to a relay with its own state directory and port
+(`~/.ai-browser-bridge-mac`, 8770; CLI `bin/bridge-mac`). It can be added to a finished
+variant A at any time and changes nothing in the container — a host relay that works in
+another state directory does not block production `up`. How: "The Mac's own Chrome: a
+second relay" below. It differs from A in step 6 and in the rollback.
 
 The launchd jobs on this Mac that use the bridge (the "launchers" below):
 
@@ -275,8 +274,8 @@ PAUSED=~/docker/ai-bridge-chrome/paused-jobs.txt        # label + plist path of 
    **Mac extension off.** `chrome://extensions` in the Mac Chrome's Default profile → AI
    Browser Bridge → switch it **off** (do not remove it and do not change its Options:
    the rollback switches it on again as it is). Nothing on the Mac may reconnect to 8765.
-   (Variant B instead: point the extension at the second relay; its popup must not say
-   "connected" to 8765.)
+   (Variant B instead: leave it on and register its native host for the second relay,
+   `bridge-mac register-host`. The container's relay refuses it on 8765 either way.)
 7. **Production up:** `bridge-docker up`, then `bridge ping` must show
    `"session":"docker-chrome","access":"granted"` and `bridge-docker status` must be green.
    If macOS asks whether Colima may access the Downloads folder, allow it (or set
@@ -336,10 +335,13 @@ restored **and verified**, launchers resumed last.
    does not follow the host relay's token. A token pasted by hand makes one connection
    work and leaves native provisioning disabled — that is not the original layout.
    - Variant A never changed the Options, so this should already be the case; look anyway.
-   - Variant B changed them (pasting a token switches Manual mode **on**): stop the second
-     relay (port 8770), set the port back to 8765, untick Manual mode, Save. Do not paste
-     the token from `~/.ai-browser-bridge/token`; with Manual mode off the native host
-     delivers it.
+   - Variant B moved the extension to the second relay through its native host (Manual
+     mode stayed off). Step 4 has registered the default host again; now stop the second
+     relay (`kill $(lsof -nP -iTCP:8770 -sTCP:LISTEN -t)`): the extension's connection no
+     longer opens, it asks the host and follows it back to 8765. If a token was pasted
+     instead (Manual mode **on**): set the port back to 8765, untick Manual mode, Save. Do
+     not paste the token from `~/.ai-browser-bridge/token`; with Manual mode off the
+     native host delivers it.
    Options must then read "token received from the native host".
 6. **Verify the restored layout**, launchers still paused: `bridge ping` shows
    `"session":"chrome"`, `"access":"granted"`; `bridge newTab '{"url":"https://example.com"}'`
@@ -349,6 +351,45 @@ restored **and verified**, launchers resumed last.
 7. **Resume the launchers** — step 10 of the switch-over, from the same record. Not
    before step 6 is green.
 8. Optional: `bridge-docker --staging up` to keep the Docker Chrome's sessions warm.
+
+## The Mac's own Chrome: a second relay (variant B)
+
+The Chrome in Docker is for the jobs. For work in the Mac's own Chrome — the operator's
+own logged-in sessions — the Mac extension gets a relay of its own, next to the container:
+
+| | Chrome in Docker | the Mac's own Chrome |
+|---|---|---|
+| CLI | `bridge …` (`server/cli.js`) | `bin/bridge-mac …` |
+| relay | in the container, `127.0.0.1:8765` | on the Mac, `127.0.0.1:8770` |
+| state (token, log, tabs) | `~/.ai-browser-bridge` | `~/.ai-browser-bridge-mac` |
+| `ping` shows | `"session":"docker-chrome"` | `"session":"chrome"` |
+| started by | the container | the extension's native host, on demand |
+
+Set-up, once (`ln -sf ~/IdeaProjects/ai-bridge/bin/bridge-mac ~/bin/bridge-mac`):
+
+    bridge-mac register-host
+
+This registers the extension's native messaging host **for the second relay**. Chrome
+starts a host with none of our environment, so the wrapper that the registration writes
+(`~/.ai-browser-bridge-mac/native-host.sh`) carries the state directory and the port. Any
+registration made with `AI_BRIDGE_HOME` / `BRIDGE_PORT` set pins them like this; a plain
+`npm run register-host` pins nothing and is the single-relay layout — running it sends
+the Mac extension back to 8765. Nothing is pasted into the extension's Options, and
+Manual mode stays off.
+
+The extension asks its native host only when its connection **does not open**. While the
+container's relay answers on 8765, the extension keeps trying there and is refused
+(`BRIDGE_EXT_LOOPBACK_ONLY`). It moves to the second relay the first time 8765 does not
+answer: the next `bridge-docker up` that replaces the container (how it was done here), or
+`bridge-docker down` followed by `up`. From then on the host starts the relay whenever
+Chrome needs it; nothing runs from launchd.
+
+Check: `bridge-mac ping` shows `"session":"chrome","access":"granted"` and `bridge ping`
+still shows `"session":"docker-chrome"`. A job must never be pointed at `bridge-mac`.
+
+To undo: `bridge-mac register-host --unregister`, then stop the relay
+(`kill $(lsof -nP -iTCP:8770 -sTCP:LISTEN -t)`). The extension then has nowhere to connect
+until a host is registered again.
 
 ## Backup of the logins
 
@@ -374,6 +415,8 @@ while Chrome runs.
 | `up` refuses: profile belongs to another container | the other mode is still there: `bridge-docker [--staging] down` |
 | `up` refuses: port 8765 held | the host relay still runs: switch-over step 6, or use `--staging` |
 | `up` refuses: a host relay is running on … | a relay on the Mac works in that state directory (the message names its pid): stop it, or use another directory |
+| `bridge-mac ping`: connect failed | the Mac's Chrome is closed, or its extension has not started the second relay yet (it does within ~30 s) |
+| the Mac extension is back on 8765 (refused there) | a plain `npm run register-host` replaced the second relay's host: `bridge-mac register-host` |
 | Chrome loop log: "profile … is in use … waiting" | another container's Chrome (or a Chrome whose loop died) has the profile; this one starts when that browser is gone |
 
 ## Tests
@@ -382,6 +425,12 @@ while Chrome runs.
   `test/extension.worker.test.js`. The files test is a **structural** check: it matches
   text in the Dockerfile, the start script, the compose file and the helper (a flag is
   absent, a bound is written down, a guard exists). It does not prove behaviour.
+- `npm test` also includes `test/register-host.test.js` (the second relay): a host
+  registered with its own state directory and port is started the way Chrome starts it,
+  with none of our environment, and must come up on that port with that directory's
+  token; a default registration is unchanged; a `BRIDGE_PORT` that is not a port is
+  refused; `bin/bridge-mac` reaches its own relay whatever the caller's environment
+  names. It uses a fake home and its own port, never 8765, 8770 or the real state.
 - `npm run test:docker-chrome` adds, without Docker:
   - `test/docker-chrome.provision.test.py` — provisioning decisions against a fake
     DevTools endpoint, including a connection that dies and stays dead (the temporary tab
