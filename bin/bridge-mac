@@ -1,0 +1,30 @@
+#!/bin/sh
+# bridge-mac — the bridge for the Mac's own Chrome, next to the Chrome in Docker
+# (docs/DOCKER-CHROME.md, "The Mac's own Chrome: a second relay").
+#
+#   bridge-mac <command…>              the bridge CLI against that relay:
+#                                      bridge-mac ping, bridge-mac newTab '{…}',
+#                                      bridge-mac agent "…"
+#   bridge-mac register-host [flags]   register the extension's native host for
+#                                      it (the flags of `npm run register-host`:
+#                                      --unregister, --print, --extension-id)
+#
+# The second relay has its own state directory (~/.ai-browser-bridge-mac: token,
+# log, tabs) and its own port (8770), so nothing here touches port 8765 or
+# ~/.ai-browser-bridge — those belong to the Chrome in Docker. Whatever
+# AI_BRIDGE_HOME / BRIDGE_PORT the caller has set is replaced; another directory
+# or port is chosen with BRIDGE_MAC_HOME / BRIDGE_MAC_PORT.
+set -eu
+SELF="$0"
+while [ -L "$SELF" ]; do
+  L="$(readlink "$SELF")"
+  case "$L" in /*) SELF="$L" ;; *) SELF="$(dirname "$SELF")/$L" ;; esac
+done
+REPO="$(cd "$(dirname "$SELF")/.." && pwd -P)"
+export AI_BRIDGE_HOME="${BRIDGE_MAC_HOME:-$HOME/.ai-browser-bridge-mac}"
+export BRIDGE_PORT="${BRIDGE_MAC_PORT:-8770}"
+if [ "${1:-}" = register-host ]; then
+  shift
+  exec node "$REPO/server/register-native-host.js" "$@"
+fi
+exec node "$REPO/server/cli.js" "$@"

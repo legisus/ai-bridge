@@ -74,25 +74,49 @@ function nodePath() {
   return process.execPath;
 }
 
+// What a registration pins into the wrapper. A host registered for a relay
+// with its own state directory and/or port (AI_BRIDGE_HOME / BRIDGE_PORT set
+// when register-host runs: the second relay next to the Chrome in Docker,
+// docs/DOCKER-CHROME.md) must come up with exactly those. Chrome starts the
+// host with none of our environment, so the wrapper carries them; without that
+// the host falls back to the defaults, which are the OTHER relay's directory
+// and port. A default registration pins nothing.
+function pinnedEnv(env = process.env) {
+  const pins = [];
+  if (env.AI_BRIDGE_HOME) pins.push(["AI_BRIDGE_HOME", path.resolve(env.AI_BRIDGE_HOME)]);
+  if (env.BRIDGE_PORT) {
+    const n = Number(env.BRIDGE_PORT);
+    if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`BRIDGE_PORT must be a port number (1-65535), got "${env.BRIDGE_PORT}"`);
+    pins.push(["BRIDGE_PORT", String(n)]);
+  }
+  return pins;
+}
+
+// The wrapper's text: set what is pinned, then start `command` (node + the host
+// script, or the single executable) with the arguments Chrome passes.
+function wrapperScript(platform, command, pins = []) {
+  const quoted = command.map((c) => `"${c}"`).join(" ");
+  if (platform === "win32") return ["@echo off", ...pins.map(([k, v]) => `set "${k}=${v}"`), `${quoted} %*`, ""].join("\r\n");
+  const sq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  return ["#!/bin/sh", ...pins.map(([k, v]) => `export ${k}=${sq(v)}`), `exec ${quoted} "$@"`, ""].join("\n");
+}
+
 // The manifest's "path" must be an executable that Chrome can run with no
 // arguments of ours (it passes only the caller's origin). The single-executable
 // build IS that executable — it enters host mode when argv[2] is a
-// chrome-extension:// origin. From source, wrap node + the host script so
-// Chrome's minimal environment (no PATH lookups) still finds the right node.
+// chrome-extension:// origin — so it needs a wrapper only when something is
+// pinned. From source, wrap node + the host script so Chrome's minimal
+// environment (no PATH lookups) still finds the right node.
+const needsWrapper = (pins) => !isSea || pins.length > 0;
 function hostExecutablePath() {
   return path.join(STATE_DIR, process.platform === "win32" ? "native-host.cmd" : "native-host.sh");
 }
-function writeWrapper() {
-  if (isSea) return process.execPath;
+function writeWrapper(pins = []) {
+  if (!needsWrapper(pins)) return process.execPath;
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
-  const host = path.join(__dirname, "native-host.js");
-  if (process.platform === "win32") {
-    const p = path.join(STATE_DIR, "native-host.cmd");
-    fs.writeFileSync(p, `@echo off\r\n"${nodePath()}" "${host}" %*\r\n`);
-    return p;
-  }
-  const p = path.join(STATE_DIR, "native-host.sh");
-  fs.writeFileSync(p, `#!/bin/sh\nexec "${nodePath()}" "${host}" "$@"\n`, { mode: 0o755 });
+  const command = isSea ? [process.execPath] : [nodePath(), path.join(__dirname, "native-host.js")];
+  const p = hostExecutablePath();
+  fs.writeFileSync(p, wrapperScript(process.platform, command, pins), { mode: 0o755 });
   return p;
 }
 
@@ -108,8 +132,12 @@ function manifestJson(wrapper) {
 
 function main(argv) {
   parse(argv || []);
-  if (printOnly) { console.log(manifestJson(isSea ? process.execPath : hostExecutablePath())); return; }
-  const wrapper = unregister ? null : writeWrapper();
+  let pins = [];
+  if (!unregister) {
+    try { pins = pinnedEnv(); } catch (e) { console.error(`register-host: ${e.message}`); process.exit(2); }
+  }
+  if (printOnly) { console.log(manifestJson(needsWrapper(pins) ? hostExecutablePath() : process.execPath)); return; }
+  const wrapper = unregister ? null : writeWrapper(pins);
   const json = unregister ? null : manifestJson(wrapper);
 
   if (process.platform === "win32") {
@@ -148,11 +176,12 @@ function main(argv) {
     done++;
   }
   if (!unregister) {
-    console.log(`host executable: ${wrapper}${isSea ? "  (this binary — keep it at this path, or re-run register-host after moving it)" : ""}`);
+    console.log(`host executable: ${wrapper}${!isSea ? "" : wrapper === process.execPath ? "  (this binary — keep it at this path, or re-run register-host after moving it)" : `  (it starts ${process.execPath} — re-run register-host after moving that binary)`}`);
+    if (pins.length) console.log(`pinned in it: ${pins.map(([k, v]) => `${k}=${v}`).join(", ")}`);
     console.log(`allowed extension ids: ${ids.join(", ")}`);
     console.log("Now (re)load the extension at chrome://extensions — it will fetch the token by itself.");
   } else if (!done) console.log("nothing to remove");
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { main };
+module.exports = { main, pinnedEnv, wrapperScript };
