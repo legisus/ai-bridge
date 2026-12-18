@@ -10,6 +10,8 @@
 const { WebSocketServer } = require("ws");
 const fs = require("fs");
 const { TOKEN_FILE, LOG_FILE, ensureToken } = require("./token");
+const { logRecordedStep, logRecordedEnd } = require("./record-events");
+const { handleExtRequest } = require("./meet-record");
 
 const PORT = Number(process.env.BRIDGE_PORT || 8765);
 
@@ -56,14 +58,30 @@ wss.on("connection", (sock) => {
         return sock.send(JSON.stringify({ type: "response", id: msg.id, ok: false, error: "extension not connected" }));
       }
       pending.set(msg.id, sock);
+      logRecordedStep(msg);
       log(`cmd ${msg.cmd} ${JSON.stringify(msg.params || {}).slice(0, 200)}`);
       extension.send(JSON.stringify({ type: "command", id: msg.id, cmd: msg.cmd, params: msg.params }));
+      return;
+    }
+
+    // The extension asks the server itself (the Meet recorder button): the reply goes back
+    // to the extension's current socket — the service worker may have reconnected meanwhile.
+    if (role === "extension" && msg.type === "ext-request") {
+      log(`ext ${msg.cmd} ${JSON.stringify(msg.params || {}).slice(0, 200)}`);
+      handleExtRequest(msg.cmd, msg.params || {})
+        .then((result) => ({ ok: true, result }), (e) => ({ ok: false, error: String((e && e.message) || e), code: e && e.code }))
+        .then((r) => {
+          if (!r.ok) log(`ext ${msg.cmd} failed: ${r.error}`);
+          const to = sock.readyState === 1 ? sock : extension;
+          if (to && to.readyState === 1) to.send(JSON.stringify({ type: "ext-response", id: msg.id, ...r }));
+        });
       return;
     }
 
     if (role === "extension" && msg.type === "response") {
       const cli = pending.get(msg.id);
       pending.delete(msg.id);
+      logRecordedEnd(msg.id);
       if (cli && cli.readyState === 1) cli.send(JSON.stringify(msg));
       return;
     }
