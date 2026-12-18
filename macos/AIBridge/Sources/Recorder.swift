@@ -1,5 +1,6 @@
-// Window recorder: ScreenCaptureKit (one window + its app's audio) → AVAssetWriter
-// (H.264 + AAC, fragmented mp4 written straight to disk) with a steps journal.
+// Window recorder: ScreenCaptureKit (one window + its app's audio, optionally the
+// microphone as a second audio track — macOS 15+) → AVAssetWriter (H.264 + AAC, mp4
+// written straight to disk) with a steps journal.
 //
 // Lives in the menu-bar app so the "Screen & System Audio Recording" permission
 // belongs to *this app* and not to the terminal / Claude. The CLI talks to it over
@@ -30,6 +31,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     let windowID: UInt32
     let fps: Int
     let wantAudio: Bool
+    let wantMic: Bool
     let size: (w: Int, h: Int)
     let cropRect: CGRect?
 
@@ -38,6 +40,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     private var writer: AVAssetWriter!
     private var vIn: AVAssetWriterInput!
     private var aIn: AVAssetWriterInput?
+    private var mIn: AVAssetWriterInput?
 
     private var started = false
     private var finalized = false
@@ -46,12 +49,14 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     private(set) var firstEpoch: Double = 0
     private(set) var frames = 0
     private(set) var audioBuffers = 0
+    private(set) var micBuffers = 0
     private(set) var failure: String?
+    var note: String?
     private(set) var durationSec: Double = 0
     private var marks: [[String: Any]] = []
     let startedWall = Date()
 
-    init(id: String, dir: URL, window: SCWindow, fps: Int, audio: Bool, cursor: Bool, crop: (top: Double, width: Double)? = nil) async throws {
+    init(id: String, dir: URL, window: SCWindow, fps: Int, audio: Bool, cursor: Bool, mic: Bool = false, crop: (top: Double, width: Double)? = nil) async throws {
         self.id = id
         mp4 = dir.appendingPathComponent("\(id).mp4")
         eventsURL = dir.appendingPathComponent("\(id).events.jsonl")
@@ -61,6 +66,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
         windowID = window.windowID
         self.fps = fps
         wantAudio = audio
+        var micOn = false
+        if mic, #available(macOS 15.0, *) { micOn = true }
+        wantMic = micOn
 
         let filter = SCContentFilter(desktopIndependentWindow: window)
         var scale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2
@@ -93,6 +101,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
             cfg.sampleRate = 48000
             cfg.channelCount = 2
         }
+        if micOn, #available(macOS 15.0, *) {
+            cfg.captureMicrophone = true   // the default input device; its sound is a track of its own
+        }
 
         try? FileManager.default.removeItem(at: mp4)
         writer = try AVAssetWriter(outputURL: mp4, fileType: .mp4)
@@ -118,11 +129,21 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
             writer.add(a)
             aIn = a
         }
+        if micOn {
+            let m = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000,
+            ])
+            m.expectsMediaDataInRealTime = true
+            writer.add(m)
+            mIn = m
+        }
         guard writer.startWriting() else { throw RecError(code: "writer", message: writer.error?.localizedDescription ?? "cannot start writer") }
 
         let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q)
         if audio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: q) }
+        if micOn, #available(macOS 15.0, *) { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: q) }
         stream = s
         try await s.startCapture()
     }
@@ -152,7 +173,12 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
             guard started, let a = aIn, a.isReadyForMoreMediaData, writer.status == .writing,
                   CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sb), firstPTS) >= 0 else { return }
             if a.append(sb) { audioBuffers += 1 }
-        default: break
+        default:
+            if #available(macOS 15.0, *), type == .microphone {
+                guard started, let m = mIn, m.isReadyForMoreMediaData, writer.status == .writing,
+                      CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sb), firstPTS) >= 0 else { return }
+                if m.append(sb) { micBuffers += 1 }
+            }
         }
     }
 
@@ -190,7 +216,7 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
                 // the video must still last as long as the recording did
                 let end = stopStream ? now : lastPTS
                 durationSec = max(0, CMTimeGetSeconds(CMTimeSubtract(end, firstPTS)))
-                vIn.markAsFinished(); aIn?.markAsFinished()
+                vIn.markAsFinished(); aIn?.markAsFinished(); mIn?.markAsFinished()
                 writer.endSession(atSourceTime: end)
                 writer.finishWriting {
                     if self.writer.status == .failed { self.failure = self.writer.error?.localizedDescription }
@@ -275,13 +301,30 @@ actor RecorderHub {
         let audio = (p["audio"] as? Bool) ?? true
         let cursor = (p["cursor"] as? Bool) ?? true
         let win = try await findWindow(spec)
+        // microphone: asked for → needs its own permission (the system prompt comes the first time);
+        // refused or an old macOS → the recording goes on without it and says so
+        var mic = (p["mic"] as? Bool) ?? false
+        var micNote: String? = nil
+        if mic {
+            if #available(macOS 15.0, *) {
+                var st = AVCaptureDevice.authorizationStatus(for: .audio)
+                if st == .notDetermined {
+                    _ = await AVCaptureDevice.requestAccess(for: .audio)
+                    st = AVCaptureDevice.authorizationStatus(for: .audio)
+                }
+                if st != .authorized {
+                    mic = false
+                    micNote = "микрофон не записан: нет доступа — Системные настройки → Конфиденциальность и безопасность → Микрофон → AI Browser Bridge"
+                }
+            } else { mic = false; micNote = "микрофон не записан: нужна macOS 15 или новее" }
+        }
         var crop: (top: Double, width: Double)? = nil
         if let c = p["crop"] as? [String: Any], let t = (c["top"] as? NSNumber)?.doubleValue, let w = (c["width"] as? NSNumber)?.doubleValue {
             crop = (t, w)
         }
         let id = "rec-" + String(UUID().uuidString.prefix(8).lowercased())
         let r: Recording
-        do { r = try await Recording(id: id, dir: dir, window: win, fps: fps, audio: audio, cursor: cursor, crop: crop) }
+        do { r = try await Recording(id: id, dir: dir, window: win, fps: fps, audio: audio, cursor: cursor, mic: mic, crop: crop) }
         catch let e as RecError { throw e }
         catch {
             let m = error.localizedDescription
@@ -289,11 +332,12 @@ actor RecorderHub {
             throw RecError(code: "start", message: "cannot start capture: \(m)")
         }
         recs[id] = r
+        if let n = micNote { r.note = n }
         // so the server starts logging immediately (firstEpoch is rewritten at the first frame)
         try? "{\"recId\":\"\(id)\"}".write(to: r.activeURL, atomically: true, encoding: .utf8)
         return ["ok": true, "recId": id, "window": ["title": r.windowTitle, "app": r.appName, "id": Int(r.windowID)],
-                "size": ["w": r.size.w, "h": r.size.h], "area": crop == nil ? "window" : "content", "fps": fps, "audio": audio, "cursor": cursor,
-                "audioScope": audio ? "app (all windows of \(r.appName))" : "none"]
+                "size": ["w": r.size.w, "h": r.size.h], "area": crop == nil ? "window" : "content", "fps": fps, "audio": audio, "cursor": cursor, "mic": r.wantMic,
+                "audioScope": audio ? "app (all windows of \(r.appName))" : "none"].merging(micNote.map { ["micNote": $0] } ?? [:]) { a, _ in a }
     }
 
     private func get(_ p: [String: Any]) throws -> Recording {
@@ -314,7 +358,7 @@ actor RecorderHub {
         let list: [[String: Any]] = recs.values.map { r in
             let size = (try? FileManager.default.attributesOfItem(atPath: r.mp4.path)[.size] as? Int) ?? 0
             var d: [String: Any] = ["recId": r.id, "elapsedSec": Int(Date().timeIntervalSince(r.startedWall)),
-                "frames": r.frames, "audioBuffers": r.audioBuffers, "marks": r.marksSnapshot().count,
+                "frames": r.frames, "audioBuffers": r.audioBuffers, "micBuffers": r.micBuffers, "mic": r.wantMic, "marks": r.marksSnapshot().count,
                 "bytes": size, "window": r.windowTitle, "app": r.appName]
             if let f = r.failure { d["error"] = f }
             return d
@@ -353,9 +397,10 @@ actor RecorderHub {
         }
         steps.sort { (($0["t"] as? Double) ?? 0) < (($1["t"] as? Double) ?? 0) }
         var out: [String: Any] = ["ok": true, "recId": r.id, "file": r.mp4.path, "durationSec": (r.durationSec * 100).rounded() / 100,
-            "frames": r.frames, "audioBuffers": r.audioBuffers, "steps": steps,
+            "frames": r.frames, "audioBuffers": r.audioBuffers, "micBuffers": r.micBuffers, "mic": r.wantMic, "steps": steps,
             "window": ["title": r.windowTitle, "app": r.appName], "size": ["w": r.size.w, "h": r.size.h], "fps": r.fps]
         if let f = r.failure { out["warning"] = f }
+        if let n = r.note { out["micNote"] = n }
         return out
     }
 }

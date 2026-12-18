@@ -151,4 +151,4 @@ async function main(argv) {
   process.stdout.write(JSON.stringify(r) + "\n", () => process.exit(0));
 }
 
-module.exports = { main };
+module.exports = { main, appCall, appCallStarting, moveFile };

@@ -14,6 +14,7 @@
   <key>LSUIElement</key><true/>
   <key>NSHumanReadableCopyright</key><string>MIT © 2026 Mykola Bielousov</string>
   <key>NSScreenCaptureUsageDescription</key><string>AI Browser Bridge records a browser window (with its sound) when your AI agent asks it to, to make video manuals.</string>
+  <key>NSMicrophoneUsageDescription</key><string>AI Browser Bridge adds your microphone to a Google Meet recording you start, so your own voice is in it.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
