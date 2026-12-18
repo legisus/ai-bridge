@@ -119,7 +119,7 @@ async function connect() {
 }
 
 chrome.alarms.create("reconnect", { periodInMinutes: 0.4 });
-chrome.alarms.onAlarm.addListener((a) => { if (a.name === "reconnect") { connect(); idleDetachSweep(); meetSweep(); } });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "reconnect") { connect(); idleDetachSweep(); recSweep(); tgSweep(); } });
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 connect();
@@ -751,11 +751,14 @@ async function handle(cmd, p) {
   }
 }
 
-// ---------- Google Meet recorder ----------
-// extension/meet.js offers to record a call; the recording itself is done by the macOS
-// app, asked through the bridge server ({type:"ext-request"} on our own socket — see
-// server/meet-record.js). One recording at a time; its state lives in storage.session
-// so a service-worker restart in the middle of an hour-long call loses nothing.
+// ---------- Screen recorder: the toolbar panel and the Google Meet card ----------
+// popup.html is the toolbar panel: record this Chrome window (the default), another window
+// or the whole screen, with the sound and the microphone; stop and save. extension/meet.js
+// offers the same on a Meet call and stops the recording when the call ends. The recording
+// itself is done by the macOS app, asked through the bridge server ({type:"ext-request"} on
+// our own socket — see server/meet-record.js), and the app files the mp4. One recording at a
+// time; its state lives in storage.session so a service-worker restart in the middle of an
+// hour-long call loses nothing.
 
 const extPending = new Map();   // id -> {resolve, reject, timer}
 
@@ -785,130 +788,185 @@ async function extRequest(cmd, params, timeoutMs = 180000) {
   });
 }
 
-const MEET_KEY = "meetRec";
-const getMeetRec = async () => (await chrome.storage.session.get(MEET_KEY))[MEET_KEY] || null;
-const setMeetRec = (rec) => rec ? chrome.storage.session.set({ [MEET_KEY]: rec }) : chrome.storage.session.remove(MEET_KEY);
+const REC_KEY = "rec", LAST_KEY = "lastRec";
+const getRec = async () => (await chrome.storage.session.get(REC_KEY))[REC_KEY] || null;
+const setRec = (rec) => rec ? chrome.storage.session.set({ [REC_KEY]: rec }) : chrome.storage.session.remove(REC_KEY);
 const isMeetUrl = (u) => /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:$|[/?#])/.test(u || "");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function paintMeetBadge() {
-  const rec = await getMeetRec();
+async function paintRecBadge() {
+  const rec = await getRec();
   await chrome.action.setBadgeBackgroundColor({ color: "#d93025" });
   await chrome.action.setBadgeText({ text: rec ? "REC" : "" });
   await chrome.action.setTitle({ title: rec
-    ? "Идёт запись звонка Meet — нажмите, чтобы остановить и сохранить"
-    : "AI Browser Bridge — нажмите на вкладке Google Meet, чтобы записать звонок" });
+    ? `Идёт запись: ${rec.label} — нажмите, чтобы остановить и сохранить`
+    : "AI Browser Bridge — запись экрана: нажмите, чтобы записать это окно" });
 }
 
+const savedFiles = new Map();   // notification id -> file
 function notify(title, message, file) {
   if (!chrome.notifications) return;
-  const id = "meet-" + Date.now();
+  const id = "rec-" + Date.now();
   if (file) savedFiles.set(id, file);
   chrome.notifications.create(id, { type: "basic", iconUrl: "icon128.png", title, message, priority: 1 }, () => void chrome.runtime.lastError);
 }
-const savedFiles = new Map();   // notification id -> file
 if (chrome.notifications) chrome.notifications.onClicked.addListener((id) => {
   const file = savedFiles.get(id);
-  if (file) extRequest("meetReveal", { file }).catch(() => {});
+  if (file) extRequest("recReveal", { file }).catch(() => {});
   chrome.notifications.clear(id);
 });
 
-let meetBusy = Promise.resolve();   // start/stop never interleave
-const meetSerial = (fn) => { const p = meetBusy.then(fn, fn); meetBusy = p.catch(() => {}); return p; };
+let recBusy = Promise.resolve();   // start/stop never interleave
+const recSerial = (fn) => { const p = recBusy.then(fn, fn); recBusy = p.catch(() => {}); return p; };
 
-function startMeetRecording(tabId, p) {
-  return meetSerial(async () => {
-    const cur = await getMeetRec();
-    if (cur) return cur.tabId === tabId ? { ok: true, recId: cur.recId } : { ok: false, error: "уже идёт запись другого звонка" };
+// req: {source: {type:"chrome", title, crop?} | {type:"window", windowId} | {type:"display"},
+//       audio, mic, label, tabId?, meet?: {title, code}}
+function startRecording(req) {
+  return recSerial(async () => {
+    const cur = await getRec();
+    if (cur) {
+      if (req.meet && cur.tabId === req.tabId) return { ok: true, recId: cur.recId };
+      return { ok: false, error: `уже идёт запись «${cur.label}» — сначала остановите её` };
+    }
     try {
-      const r = await extRequest("meetRecordStart", { window: p.window, crop: p.crop });
-      await setMeetRec({ tabId, recId: r.recId, startedAt: Date.now(), title: p.window, code: p.code });
-      await paintMeetBadge();
+      await sleep(400);   // let the panel / the card leave the screen before the first frame
+      const r = await extRequest("recStart", { source: req.source, audio: req.audio !== false, mic: req.mic !== false, meet: req.meet || null });
+      await setRec({ recId: r.recId, tabId: req.tabId ?? null, meet: !!req.meet, code: req.meet ? req.meet.code : "", label: req.label || "запись", startedAt: Date.now(), dir: r.dir });
+      await paintRecBadge();
+      if (r.micNote) notify("Запись идёт без микрофона", r.micNote);
       return { ok: true, recId: r.recId };
     } catch (e) {
-      return { ok: false, error: String(e && e.message || e) };
+      const error = String(e && e.message || e);
+      notify("Запись не началась", error);
+      return { ok: false, error };
     }
   });
 }
 
-function stopMeetRecording(reason) {
-  return meetSerial(async () => {
-    const rec = await getMeetRec();
-    if (!rec) return { ok: false, error: "запись не идёт" };
-    await setMeetRec(null);           // first: a second stop (tab closed + left the call) is a no-op
-    await paintMeetBadge();
+// recId: stop a recording the app has but we did not start (from the menu bar) — the app files it the same way.
+function stopRecording(reason, recId) {
+  return recSerial(async () => {
+    const rec = await getRec();
+    const id = rec ? rec.recId : recId;
+    if (!id) return { ok: false, error: "запись не идёт" };
+    if (rec) { await setRec(null); await paintRecBadge(); }   // first: a second stop (tab closed + left the call) is a no-op
     let res;
     try {
-      const r = await extRequest("meetRecordStop", { recId: rec.recId, startedAt: rec.startedAt, title: rec.title, code: rec.code }, 900000);   // mixing the mic into an hour-long call takes a while
+      const r = await extRequest("recStop", { recId: id }, 16 * 60 * 1000);
       res = { ok: true, ...r };
+      await chrome.storage.local.set({ [LAST_KEY]: { file: r.file, durationSec: r.durationSec, warning: r.warning || "", at: Date.now() } });
       const name = String(r.file).split("/").pop();
-      notify("Запись звонка сохранена", `${name} — «Документы → Meet Recordings». Нажмите, чтобы показать в Finder.`, r.file);
+      const t = r.telegram;
+      const tgLine = !t ? "" : t.jobIds && t.jobIds.length ? ` Отправляю в Telegram «${t.chatTitle}»${t.jobIds.some((x) => x.startsWith("sum-")) ? ", сводка придёт через несколько минут" : ""}.` : t.error ? ` В Telegram «${t.chatTitle}» не ушло: ${t.error}` : "";
+      notify("Запись сохранена", `${name}${r.warning ? ` (${r.warning})` : ""}.${tgLine} Нажмите, чтобы показать в Finder.`, r.file);
+      for (const jid of (t && t.jobIds) || []) await watchTgJob(jid);
     } catch (e) {
       res = { ok: false, error: String(e && e.message || e) };
-      notify("Запись звонка не сохранилась", res.error);
+      notify("Запись не сохранилась", res.error);
     }
-    chrome.tabs.sendMessage(rec.tabId, { meetPage: true, op: res.ok ? "saved" : "failed", ...res }, () => void chrome.runtime.lastError);
+    if (rec && rec.tabId != null && rec.meet) {
+      chrome.tabs.sendMessage(rec.tabId, { meetPage: true, op: res.ok ? "saved" : "failed", ...res }, () => void chrome.runtime.lastError);
+    }
     return { ...res, reason };
   });
 }
 
+// ---------- sending a call's recording to Telegram (server/telegram.js does the work) ----------
+const TG_KEY = "tgJobs";   // storage.session: job ids still being sent
+async function watchTgJob(id) {
+  const ids = (await chrome.storage.session.get(TG_KEY))[TG_KEY] || [];
+  await chrome.storage.session.set({ [TG_KEY]: [...ids, id] });
+}
+async function tgSweep() {
+  const ids = (await chrome.storage.session.get(TG_KEY))[TG_KEY] || [];
+  if (!ids.length) return;
+  let jobs;
+  try { ({ jobs } = await extRequest("tgJobs", { ids }, 15000)); } catch { return; }
+  const left = [];
+  for (const j of jobs) {
+    const what = j.kind === "summary" ? "Сводка звонка" : "Запись";
+    if (j.state === "done") notify(j.kind === "summary" ? "Сводка звонка готова" : "Запись ушла в Telegram",
+      j.kind === "summary" ? `${j.chatTitle ? `Отправлена в «${j.chatTitle}». ` : ""}Нажмите, чтобы показать файл.` : `«${j.chatTitle}»${j.parts > 1 ? `: ${j.parts} части` : ""}.`, j.file);
+    else if (j.state === "failed") notify(`${what}: не получилось`, `${j.chatTitle ? `«${j.chatTitle}»: ` : ""}${j.error}`, j.file);
+    else if (j.state === "lost") notify("В Telegram не отправилось", "сервер AI Browser Bridge перезапустился во время отправки — файл остался на диске.");
+    else left.push(j.id);
+  }
+  await chrome.storage.session.set({ [TG_KEY]: left });
+}
+
+async function recStatus() {
+  const [rec, app, last] = await Promise.all([
+    getRec(),
+    extRequest("recStatus", {}, 15000).catch((e) => ({ error: String(e && e.message || e) })),
+    chrome.storage.local.get(LAST_KEY).then((o) => o[LAST_KEY] || null),
+  ]);
+  return { rec, app, last };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || !msg.meet || !sender.tab) return;
-  const tabId = sender.tab.id;
+  if (!msg || !(msg.meet || msg.rec)) return;
+  const tabId = sender.tab ? sender.tab.id : null;
   (async () => {
-    switch (msg.op) {
-      case "state": {
-        const rec = await getMeetRec();
-        return { recording: !!rec && rec.tabId === tabId, other: !!rec && rec.tabId !== tabId };
+    if (msg.meet && tabId != null) {   // from meet.js on a Meet page
+      switch (msg.op) {
+        case "state": {
+          const rec = await getRec();
+          return { recording: !!rec && rec.tabId === tabId, other: !!rec && rec.tabId !== tabId };
+        }
+        case "start": return startRecording({ source: { type: "chrome", title: msg.window, crop: msg.crop }, audio: true, mic: true,
+          tabId, label: msg.window, meet: { title: msg.window, code: msg.code } });
+        case "stop": {
+          const rec = await getRec();
+          if (!rec || rec.tabId !== tabId) return { ok: false, error: "эта вкладка не записывается" };
+          return stopRecording(msg.reason || "page");
+        }
+        case "reveal": return extRequest("recReveal", { file: msg.file }).then(() => ({ ok: true }), (e) => ({ ok: false, error: e.message }));
+        default: return { ok: false, error: "unknown op" };
       }
-      case "start": return startMeetRecording(tabId, msg);
-      case "stop": {
-        const rec = await getMeetRec();
-        if (!rec || rec.tabId !== tabId) return { ok: false, error: "эта вкладка не записывается" };
-        return stopMeetRecording(msg.reason || "page");
+    }
+    switch (msg.op) {   // from popup.js, the toolbar panel
+      case "status": return recStatus();
+      case "windows": return extRequest("recWindows", { thumbs: !!msg.thumbs }, 30000);
+      case "start": return startRecording(msg.req || {});
+      case "stop": return stopRecording("toolbar panel", msg.recId);
+      case "reveal": return extRequest("recReveal", { file: msg.file }).then(() => ({ ok: true }), (e) => ({ ok: false, error: e.message }));
+      case "tg": {   // options.js / popup.js: the Telegram settings, passed through to the server
+        if (!/^tg(Status|Chats|SaveRules|Test|Target)$/.test(msg.cmd || "")) return { ok: false, error: "unknown tg command" };
+        return extRequest(msg.cmd, msg.params || {}, 30000).then((r) => ({ ok: true, ...r }), (e) => ({ ok: false, error: e.message }));
       }
-      case "reveal": return extRequest("meetReveal", { file: msg.file }).then(() => ({ ok: true }), (e) => ({ ok: false, error: e.message }));
+      case "openFolder": return extRequest("recOpenFolder", { meet: !!msg.meet }).then((r) => ({ ok: true, ...r }), (e) => ({ ok: false, error: e.message }));
       default: return { ok: false, error: "unknown op" };
     }
   })().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
   return true;   // async sendResponse
 });
 
-// Toolbar button: stop when recording; on a Meet call tab — bring back the "record this call?" card.
-chrome.action.onClicked.addListener(async (tab) => {
-  if (await getMeetRec()) { await stopMeetRecording("toolbar button"); return; }
-  if (!tab || !isMeetUrl(tab.url)) {
-    await chrome.action.setBadgeText({ text: "?" });
-    setTimeout(paintMeetBadge, 2500);
-    return;
-  }
-  await ensureMeetScript(tab.id);
-  chrome.tabs.sendMessage(tab.id, { meetPage: true, op: "showOffer" }, () => void chrome.runtime.lastError);
-});
-
 async function ensureMeetScript(tabId) {
   try { await chrome.scripting.executeScript({ target: { tabId }, files: ["meet.js"] }); } catch {}   // meet.js guards against a second copy
 }
 
+// A Meet call recording ends with the call: the tab closes or leaves the meeting page.
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const rec = await getMeetRec();
-  if (rec && rec.tabId === tabId) stopMeetRecording("tab closed");
+  const rec = await getRec();
+  if (rec && rec.meet && rec.tabId === tabId) stopRecording("tab closed");
 });
 chrome.tabs.onUpdated.addListener(async (tabId, info) => {
   if (!info.url) return;
-  const rec = await getMeetRec();
-  if (rec && rec.tabId === tabId && !info.url.includes(rec.code || "\u0000")) stopMeetRecording("left the meeting page");
+  const rec = await getRec();
+  if (rec && rec.meet && rec.tabId === tabId && !info.url.includes(rec.code || "\u0000")) stopRecording("left the meeting page");
 });
 
-// Backstop on the 24 s alarm: the tab is gone, or the recorder lost the window.
-async function meetSweep() {
-  const rec = await getMeetRec();
+// Backstop on the 24 s alarm: the Meet tab is gone, the recorder lost the window, or the
+// recording was stopped elsewhere (the menu-bar menu).
+async function recSweep() {
+  const rec = await getRec();
   if (!rec) return;
-  try { await chrome.tabs.get(rec.tabId); } catch { return stopMeetRecording("tab gone"); }
+  if (rec.meet && rec.tabId != null) { try { await chrome.tabs.get(rec.tabId); } catch { return stopRecording("tab gone"); } }
   try {
-    const st = await extRequest("meetRecordStatus", {}, 15000);
+    const st = await extRequest("recStatus", {}, 15000);
     const r = (st.recordings || []).find((x) => x.recId === rec.recId);
-    if (!r) { await setMeetRec(null); await paintMeetBadge(); return; }   // the app restarted: nothing to save
-    if (r.error && /find any displays or windows/i.test(r.error)) stopMeetRecording("window closed");
+    if (!r) { await setRec(null); await paintRecBadge(); return; }   // stopped elsewhere, or the app restarted
+    if (r.error && /find any displays or windows/i.test(r.error)) stopRecording("window closed");
   } catch {}
 }
 
@@ -916,4 +974,4 @@ async function meetSweep() {
 chrome.runtime.onInstalled.addListener(async () => {
   for (const t of await chrome.tabs.query({ url: "https://meet.google.com/*" })) ensureMeetScript(t.id);
 });
-paintMeetBadge();
+paintRecBadge();

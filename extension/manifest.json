@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Browser Bridge",
-  "version": "0.1.12",
+  "version": "0.1.14",
   "description": "Local bridge that lets an AI coding agent (or any local tool) drive your logged-in browser: tabs, trusted input, downloads, PDFs. Talks only to a server on 127.0.0.1 that you run yourself.",
   "author": "Mykola Bielousov",
   "permissions": [
@@ -26,7 +26,8 @@
     "open_in_tab": true
   },
   "action": {
-    "default_title": "AI Browser Bridge — нажмите на вкладке Google Meet, чтобы записать звонок",
+    "default_title": "AI Browser Bridge — запись экрана",
+    "default_popup": "popup.html",
     "default_icon": {
       "128": "icon128.png"
     }

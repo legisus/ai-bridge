@@ -16,6 +16,64 @@ import AppKit
 
 struct RecError: Error { let code: String; let message: String }
 
+/// What a recording captures: one window (its app's sound) or a whole display (all system sound).
+enum CaptureSource {
+    case window(SCWindow)
+    case display(SCDisplay)
+}
+
+/// Where finished recordings go when the caller hands the saving to the app (menu bar, extension).
+let defaultScreenDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Screen Recordings")
+
+func expandPath(_ s: String) -> URL {
+    let e = (s as NSString).expandingTildeInPath
+    return URL(fileURLWithPath: e)
+}
+
+/// "2026-12-17 17-05 Meet - abc.mp4": local start time + a file-safe label.
+func recordingFileName(start: Date, label: String) -> String {
+    let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH-mm"
+    var l = label.replacingOccurrences(of: "🔊", with: "")
+    for suffix in [" - Google Chrome", " — Google Chrome"] { if let r = l.range(of: suffix) { l = String(l[..<r.lowerBound]) } }
+    l = l.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)).joined(separator: " ")
+    l = l.split(separator: " ").joined(separator: " ")
+    if l.count > 80 { l = String(l.prefix(80)).trimmingCharacters(in: .whitespaces) }
+    return "\(f.string(from: start))\(l.isEmpty ? "" : " " + l).mp4"
+}
+
+func uniqueURL(_ u: URL) -> URL {
+    let fm = FileManager.default
+    if !fm.fileExists(atPath: u.path) { return u }
+    let base = u.deletingPathExtension().path, ext = u.pathExtension
+    var i = 2
+    while fm.fileExists(atPath: "\(base) \(i).\(ext)") { i += 1 }
+    return URL(fileURLWithPath: "\(base) \(i).\(ext)")
+}
+
+func findFfmpeg() -> String? {
+    var c = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+    if let env = ProcessInfo.processInfo.environment["AI_BRIDGE_FFMPEG"] { c.insert(env, at: 0) }
+    return c.first { FileManager.default.isExecutableFile(atPath: $0) }
+}
+
+/// src has two audio tracks (the captured sound and the microphone) → dst with one mixed track, video copied.
+func mixTracks(ffmpeg: String, src: URL, dst: URL) async -> String? {
+    await withCheckedContinuation { (c: CheckedContinuation<String?, Never>) in
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: ffmpeg)
+        p.arguments = ["-hide_banner", "-loglevel", "error", "-y", "-i", src.path,
+                       "-filter_complex", "[0:a:0][0:a:1]amix=inputs=2:duration=longest:normalize=0[a]",
+                       "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst.path]
+        let err = Pipe(); p.standardError = err; p.standardOutput = FileHandle.nullDevice
+        p.terminationHandler = { proc in
+            let tail = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .split(separator: "\n").last.map(String.init) ?? ""
+            c.resume(returning: proc.terminationStatus == 0 ? nil : "ffmpeg exited \(proc.terminationStatus): \(tail)")
+        }
+        do { try p.run() } catch { c.resume(returning: "ffmpeg did not start: \(error.localizedDescription)") }
+    }
+}
+
 let permissionMessage =
     "Screen recording is not allowed for AI Browser Bridge. Open System Settings → Privacy & Security → " +
     "Screen & System Audio Recording, turn on “AI Browser Bridge” (add it with + if missing; " +
@@ -34,6 +92,9 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     let wantMic: Bool
     let size: (w: Int, h: Int)
     let cropRect: CGRect?
+    /// set by the hub: the app files the finished mp4 itself (see RecorderHub.stop)
+    var saveDir: URL?
+    var saveName: String?
 
     private let q = DispatchQueue(label: "ai-bridge.recorder.samples")
     private var stream: SCStream?
@@ -56,29 +117,41 @@ final class Recording: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     private var marks: [[String: Any]] = []
     let startedWall = Date()
 
-    init(id: String, dir: URL, window: SCWindow, fps: Int, audio: Bool, cursor: Bool, mic: Bool = false, crop: (top: Double, width: Double)? = nil) async throws {
+    init(id: String, dir: URL, source: CaptureSource, fps: Int, audio: Bool, cursor: Bool, mic: Bool = false, crop: (top: Double, width: Double)? = nil) async throws {
         self.id = id
         mp4 = dir.appendingPathComponent("\(id).mp4")
         eventsURL = dir.appendingPathComponent("\(id).events.jsonl")
         activeURL = dir.appendingPathComponent("\(id).active")
-        windowTitle = window.title ?? ""
-        appName = window.owningApplication?.applicationName ?? ""
-        windowID = window.windowID
+        let filter: SCContentFilter
+        let frame: CGRect
+        switch source {
+        case .window(let window):
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            frame = window.frame
+            windowTitle = window.title ?? ""
+            appName = window.owningApplication?.applicationName ?? ""
+            windowID = window.windowID
+        case .display(let d):
+            filter = SCContentFilter(display: d, excludingApplications: [], exceptingWindows: [])
+            frame = d.frame
+            windowTitle = "Весь экран"
+            appName = ""
+            windowID = 0
+        }
         self.fps = fps
         wantAudio = audio
         var micOn = false
         if mic, #available(macOS 15.0, *) { micOn = true }
         wantMic = micOn
 
-        let filter = SCContentFilter(desktopIndependentWindow: window)
         var scale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2
         if #available(macOS 14.0, *) { scale = CGFloat(SCShareableContent.info(for: filter).pointPixelScale) }
         // area "content": cut `top` points off the window (tab strip, address bar, bookmarks, infobars)
         // and keep the page. The rect is fixed at start and never recomputed.
-        var rect = CGRect(x: 0, y: 0, width: window.frame.width, height: window.frame.height)
+        var rect = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
         if let c = crop {
-            let top = min(max(c.top, 0), window.frame.height - 50)
-            rect = CGRect(x: 0, y: top, width: min(c.width, window.frame.width), height: window.frame.height - top)
+            let top = min(max(c.top, 0), frame.height - 50)
+            rect = CGRect(x: 0, y: top, width: min(c.width, frame.width), height: frame.height - top)
         }
         let w = max(2, Int((rect.width * scale).rounded()) & ~1)
         let h = max(2, Int((rect.height * scale).rounded()) & ~1)
@@ -247,6 +320,7 @@ actor RecorderHub {
             case "recordStart": return try await start(params)
             case "recordStop": return try await stop(params)
             case "recordStatus": return status()
+            case "recordWindows": return try await windows(thumbs: (params["thumbs"] as? Bool) == true)
             case "recordResolve":
                 let win = try await findWindow((params["window"] as? String) ?? "")
                 return ["ok": true, "title": win.title ?? "", "app": win.owningApplication?.applicationName ?? "",
@@ -295,12 +369,89 @@ actor RecorderHub {
         return hits.first(where: { $0.isActive }) ?? hits[0]
     }
 
+    private func shareable() async throws -> SCShareableContent {
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+            throw RecError(code: "permission", message: permissionMessage)
+        }
+        do { return try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) }
+        catch { throw RecError(code: "permission", message: permissionMessage + " (\(error.localizedDescription))") }
+    }
+
+    /// A small JPEG of what this filter shows (the picker's previews, like a browser's "share your screen"
+    /// dialog), as a data: URL; nil before macOS 14 or when the capture fails.
+    private func thumbnail(_ filter: SCContentFilter, aspect: Double, width: Int = 360) async -> String? {
+        guard #available(macOS 14.0, *) else { return nil }
+        let cfg = SCStreamConfiguration()
+        cfg.width = width
+        cfg.height = max(40, Int(Double(width) / max(aspect, 0.2)))
+        cfg.showsCursor = false
+        cfg.scalesToFit = true
+        guard let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else { return nil }
+        let rep = NSBitmapImageRep(cgImage: img)
+        guard let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else { return nil }
+        return "data:image/jpeg;base64," + jpg.base64EncodedString()
+    }
+
+    /// On-screen windows a person would pick from, front to back (CoreGraphics order), and the displays;
+    /// with thumbs, a preview of each (the first 24 windows).
+    private func windows(thumbs: Bool = false) async throws -> [String: Any] {
+        let content = try await shareable()
+        let byID = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { a, _ in a })
+        let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+            .compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+        let me = ProcessInfo.processInfo.processIdentifier
+        let wins = order.compactMap { byID[$0] }.filter {
+            $0.windowLayer == 0 && $0.frame.width >= 200 && $0.frame.height >= 100 && $0.owningApplication != nil
+                && $0.owningApplication?.processID != me && !($0.title ?? "").isEmpty
+        }
+        var list: [[String: Any]] = wins.map { w in
+            ["id": Int(w.windowID), "app": w.owningApplication?.applicationName ?? "", "title": w.title ?? "",
+             "w": Int(w.frame.width), "h": Int(w.frame.height)]
+        }
+        let names: [CGDirectDisplayID: String] = Dictionary(NSScreen.screens.compactMap { sc in
+            (sc.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { ($0.uint32Value, sc.localizedName) }
+        }, uniquingKeysWith: { a, _ in a })
+        var displays: [[String: Any]] = content.displays.map {
+            ["id": Int($0.displayID), "w": $0.width, "h": $0.height, "name": names[$0.displayID] ?? "", "main": $0.displayID == CGMainDisplayID()]
+        }
+        if thumbs {
+            for (i, w) in wins.prefix(24).enumerated() {
+                list[i]["thumb"] = await thumbnail(SCContentFilter(desktopIndependentWindow: w), aspect: Double(w.frame.width / max(w.frame.height, 1)))
+            }
+            for (i, d) in content.displays.enumerated() {
+                displays[i]["thumb"] = await thumbnail(SCContentFilter(display: d, excludingWindows: []), aspect: Double(d.width) / Double(max(d.height, 1)), width: 480)
+            }
+        }
+        return ["ok": true, "windows": list, "displays": displays]
+    }
+
     private func start(_ p: [String: Any]) async throws -> [String: Any] {
         let spec = (p["window"] as? String) ?? ""
         let fps = min(max((p["fps"] as? Int) ?? 30, 1), 60)
         let audio = (p["audio"] as? Bool) ?? true
         let cursor = (p["cursor"] as? Bool) ?? true
-        let win = try await findWindow(spec)
+        if let busy = recs.values.first(where: { $0.saveDir != nil }), p["saveDir"] != nil {
+            throw RecError(code: "busy", message: "уже идёт запись «\(busy.windowTitle)» — сначала остановите её")
+        }
+        let source: CaptureSource
+        if (p["display"] as? Bool) == true || p["displayId"] != nil {
+            // {"display":true} → the main display; {"displayId":N} → that one
+            let content = try await shareable()
+            let want = (p["displayId"] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+            guard let disp = content.displays.first(where: { $0.displayID == want }) ?? content.displays.first else {
+                throw RecError(code: "no_window", message: "no display to record")
+            }
+            source = .display(disp)
+        } else if let wid = (p["windowId"] as? NSNumber)?.uint32Value {
+            let content = try await shareable()
+            guard let w = content.windows.first(where: { $0.windowID == wid }) else {
+                throw RecError(code: "no_window", message: "окно закрыто или свёрнуто — выберите другое")
+            }
+            source = .window(w)
+        } else {
+            source = .window(try await findWindow(spec))
+        }
         // microphone: asked for → needs its own permission (the system prompt comes the first time);
         // refused or an old macOS → the recording goes on without it and says so
         var mic = (p["mic"] as? Bool) ?? false
@@ -324,7 +475,7 @@ actor RecorderHub {
         }
         let id = "rec-" + String(UUID().uuidString.prefix(8).lowercased())
         let r: Recording
-        do { r = try await Recording(id: id, dir: dir, window: win, fps: fps, audio: audio, cursor: cursor, mic: mic, crop: crop) }
+        do { r = try await Recording(id: id, dir: dir, source: source, fps: fps, audio: audio, cursor: cursor, mic: mic, crop: crop) }
         catch let e as RecError { throw e }
         catch {
             let m = error.localizedDescription
@@ -333,11 +484,42 @@ actor RecorderHub {
         }
         recs[id] = r
         if let n = micNote { r.note = n }
+        if let sd = p["saveDir"] as? String, !sd.isEmpty { r.saveDir = expandPath(sd) }
+        if let n = p["name"] as? String, !n.isEmpty { r.saveName = n }
         // so the server starts logging immediately (firstEpoch is rewritten at the first frame)
         try? "{\"recId\":\"\(id)\"}".write(to: r.activeURL, atomically: true, encoding: .utf8)
         return ["ok": true, "recId": id, "window": ["title": r.windowTitle, "app": r.appName, "id": Int(r.windowID)],
                 "size": ["w": r.size.w, "h": r.size.h], "area": crop == nil ? "window" : "content", "fps": fps, "audio": audio, "cursor": cursor, "mic": r.wantMic,
                 "audioScope": audio ? "app (all windows of \(r.appName))" : "none"].merging(micNote.map { ["micNote": $0] } ?? [:]) { a, _ in a }
+    }
+
+    /// File the finished mp4 where the caller asked at start: mix the microphone into the sound when
+    /// there is one (ffmpeg; on failure the two-track file is kept and the warning says so).
+    private func save(_ r: Recording, into dir: URL, _ out: inout [String: Any]) async throws {
+        let fm = FileManager.default
+        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        catch { throw RecError(code: "save", message: "cannot create \(dir.path): \(error.localizedDescription)") }
+        let dst = uniqueURL(dir.appendingPathComponent(r.saveName ?? recordingFileName(start: r.startedWall, label: r.windowTitle)))
+        var warnings: [String] = [out["warning"] as? String, out["micNote"] as? String].compactMap { $0 }
+        var mixed = false
+        // the microphone alone (window sound off) is the file's only audio track: nothing to mix
+        if r.wantMic && r.micBuffers > 0 && r.wantAudio && r.audioBuffers > 0 {
+            if let ff = findFfmpeg() {
+                if let e = await mixTracks(ffmpeg: ff, src: r.mp4, dst: dst) {
+                    try? fm.removeItem(at: dst)
+                    warnings.append("голос и звук остались двумя дорожками (\(e))")
+                } else { mixed = true; try? fm.removeItem(at: r.mp4) }
+            } else { warnings.append("голос и звук остались двумя дорожками: ffmpeg не найден") }
+        } else if r.wantMic && r.micBuffers == 0 {
+            warnings.append("с микрофона не пришло ни звука")
+        }
+        if !mixed {
+            do { try fm.moveItem(at: r.mp4, to: dst) }
+            catch { throw RecError(code: "save", message: "cannot save to \(dst.path): \(error.localizedDescription)") }
+        }
+        out["file"] = dst.path
+        out["mixed"] = mixed
+        out["warning"] = warnings.isEmpty ? nil : warnings.joined(separator: "; ")
     }
 
     private func get(_ p: [String: Any]) throws -> Recording {
@@ -357,7 +539,7 @@ actor RecorderHub {
     private func status() -> [String: Any] {
         let list: [[String: Any]] = recs.values.map { r in
             let size = (try? FileManager.default.attributesOfItem(atPath: r.mp4.path)[.size] as? Int) ?? 0
-            var d: [String: Any] = ["recId": r.id, "elapsedSec": Int(Date().timeIntervalSince(r.startedWall)),
+            var d: [String: Any] = ["recId": r.id, "elapsedSec": Int(Date().timeIntervalSince(r.startedWall)), "saving": r.saveDir != nil,
                 "frames": r.frames, "audioBuffers": r.audioBuffers, "micBuffers": r.micBuffers, "mic": r.wantMic, "marks": r.marksSnapshot().count,
                 "bytes": size, "window": r.windowTitle, "app": r.appName]
             if let f = r.failure { d["error"] = f }
@@ -401,6 +583,7 @@ actor RecorderHub {
             "window": ["title": r.windowTitle, "app": r.appName], "size": ["w": r.size.w, "h": r.size.h], "fps": r.fps]
         if let f = r.failure { out["warning"] = f }
         if let n = r.note { out["micNote"] = n }
+        if let dir = r.saveDir { try await save(r, into: dir, &out) }
         return out
     }
 }

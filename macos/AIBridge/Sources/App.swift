@@ -11,6 +11,9 @@
 //     connected in the menu bar,
 //   • opens the Chrome Web Store page (or, until the extension is published,
 //     chrome://extensions plus the bundled extension folder for Load unpacked),
+//   • records the screen from the menu: the window that was in front when the menu
+//     was opened, any other window, or the whole display, with the microphone as
+//     an option; "Stop and save" files it in ~/Documents/Screen Recordings,
 //   • copies the CLI path / CLAUDE.md snippet, opens the log, toggles Start at
 //     login (SMAppService), quits.
 // No Node.js on the user's machine is required; the binary is self-contained.
@@ -21,10 +24,19 @@ import ServiceManagement
 enum BridgeState { case connected, serverDown, extensionMissing, noToken, unknown(String) }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private var control: ControlServer?
+    private var hub: RecorderHub!
+    private var recTimer: Timer?
+    private var rec: (id: String, label: String, elapsed: Int)?   // the recording in progress, from the hub
+    private var stopping = false
+    private var recItems: [NSMenuItem] = []
+    private var micOn: Bool {
+        get { UserDefaults.standard.object(forKey: "recordMic") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "recordMic") }
+    }
     private var state: BridgeState = .unknown("starting")
     private let stateItem = NSMenuItem(title: "Checking…", action: nil, keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -51,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = buildMenu()
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
 
-        let hub = RecorderHub(stateDir: stateDir)
+        hub = RecorderHub(stateDir: stateDir)
         control = ControlServer(stateDir: stateDir, hub: hub)
         control?.start()
 
@@ -61,12 +73,143 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+        // a recording may be started from anywhere (menu, extension, CLI): show it in the bar
+        recTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.pollRecording() }
+        }
+    }
+
+    // MARK: recording
+
+    private func pollRecording() async {
+        let st = await hub.handle(cmd: "recordStatus", params: [:])
+        let list = st["recordings"] as? [[String: Any]] ?? []
+        if let r = list.first, let id = r["recId"] as? String {
+            rec = (id, (r["window"] as? String) ?? "", (r["elapsedSec"] as? Int) ?? 0)
+            statusItem.button?.title = " ● " + clock(rec!.elapsed)
+        } else {
+            rec = nil
+            statusItem.button?.title = stopping ? " сохраняю…" : ""
+        }
+    }
+
+    private func clock(_ s: Int) -> String { s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%02d:%02d", s / 60, s % 60) }
+
+    /// The front window of the app that is in front (the menu does not activate us, so it is the user's).
+    private func frontWindow() -> (id: Int, label: String)? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in info {
+            guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
+                  (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let id = (w[kCGWindowNumber as String] as? NSNumber)?.intValue,
+                  let b = w[kCGWindowBounds as String] as? [String: Any], ((b["Width"] as? NSNumber)?.doubleValue ?? 0) >= 200 else { continue }
+            let title = (w[kCGWindowName as String] as? String) ?? ""
+            return (id, title.isEmpty ? (app.localizedName ?? "окно") : "\(app.localizedName ?? ""): \(title)")
+        }
+        return nil
+    }
+
+    /// Other on-screen windows for the "Record a window" submenu (CoreGraphics order: front to back).
+    private func otherWindows() -> [(id: Int, label: String)] {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return info.compactMap { w in
+            guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value != me,
+                  let id = (w[kCGWindowNumber as String] as? NSNumber)?.intValue,
+                  let b = w[kCGWindowBounds as String] as? [String: Any],
+                  ((b["Width"] as? NSNumber)?.doubleValue ?? 0) >= 200, ((b["Height"] as? NSNumber)?.doubleValue ?? 0) >= 100,
+                  let title = w[kCGWindowName as String] as? String, !title.isEmpty else { return nil }
+            let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+            let label = "\(owner): \(title)"
+            return (id, label.count > 70 ? String(label.prefix(69)) + "…" : label)
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem.menu else { return }
+        recItems.forEach { menu.removeItem($0) }
+        recItems = []
+        var items: [NSMenuItem] = []
+        let head = NSMenuItem(title: "Запись экрана", action: nil, keyEquivalent: ""); head.isEnabled = false
+        items.append(head)
+        if stopping {
+            let i = NSMenuItem(title: "Сохраняю запись…", action: nil, keyEquivalent: ""); i.isEnabled = false; items.append(i)
+        } else if let r = rec {
+            let i = NSMenuItem(title: "● Идёт запись \(clock(r.elapsed)) — «\(r.label)»", action: nil, keyEquivalent: ""); i.isEnabled = false
+            items.append(i)
+            items.append(item("■ Остановить и сохранить", #selector(stopRecording)))
+        } else if !CGPreflightScreenCaptureAccess() {
+            items.append(item("Разрешить запись экрана…", #selector(askScreenPermission)))
+        } else {
+            if let f = frontWindow() {
+                let short = f.label.count > 50 ? String(f.label.prefix(49)) + "…" : f.label
+                let i = item("● Записать это окно — «\(short)»", #selector(recordWindow(_:))); i.tag = f.id; items.append(i)
+            }
+            let sub = NSMenu()
+            for w in otherWindows() { let i = item(w.label, #selector(recordWindow(_:))); i.tag = w.id; sub.addItem(i) }
+            let pick = NSMenuItem(title: "Записать окно", action: nil, keyEquivalent: ""); pick.submenu = sub
+            pick.isEnabled = !sub.items.isEmpty
+            items.append(pick)
+            items.append(item("Записать весь экран", #selector(recordScreen)))
+            let mic = item("Микрофон в записи", #selector(toggleMic)); mic.state = micOn ? .on : .off
+            items.append(mic)
+        }
+        items.append(item("Открыть папку записей", #selector(openRecordings)))
+        items.append(NSMenuItem.separator())
+        for (n, i) in items.enumerated() { menu.insertItem(i, at: n) }
+        recItems = items
+    }
+
+    private func startRecording(_ source: [String: Any]) {
+        var p = source
+        p["audio"] = true; p["mic"] = micOn; p["cursor"] = true; p["fps"] = 30
+        p["saveDir"] = defaultScreenDir.path
+        Task { @MainActor in
+            let r = await hub.handle(cmd: "recordStart", params: p)
+            if (r["ok"] as? Bool) != true { alert("Запись не началась", (r["error"] as? String) ?? "неизвестная ошибка") }
+            else if let n = r["micNote"] as? String { alert("Запись идёт без микрофона", n) }
+            await pollRecording()
+        }
+    }
+
+    @objc private func recordWindow(_ sender: NSMenuItem) { startRecording(["windowId": sender.tag]) }
+    @objc private func recordScreen() { startRecording(["display": true]) }
+    @objc private func toggleMic() { micOn.toggle() }
+    @objc private func askScreenPermission() {
+        _ = CGRequestScreenCaptureAccess()
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+    @objc private func openRecordings() {
+        try? FileManager.default.createDirectory(at: defaultScreenDir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(defaultScreenDir)
+    }
+
+    @objc private func stopRecording() {
+        guard let r = rec, !stopping else { return }
+        stopping = true
+        Task { @MainActor in
+            await pollRecording()
+            let res = await hub.handle(cmd: "recordStop", params: ["recId": r.id])
+            stopping = false
+            await pollRecording()
+            guard (res["ok"] as? Bool) == true else { alert("Запись не сохранилась", (res["error"] as? String) ?? "неизвестная ошибка"); return }
+            if let f = res["file"] as? String {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
+            } else {
+                // started by the CLI, which files it itself
+                alert("Запись остановлена", "Её сохранит программа, которая её начала.")
+            }
+            if let w = res["warning"] as? String { alert("Запись сохранена с замечанием", w) }
+        }
     }
 
     // MARK: menu
 
     private func buildMenu() -> NSMenu {
         let m = NSMenu()
+        m.delegate = self
         stateItem.isEnabled = false
         m.addItem(stateItem)
         m.addItem(NSMenuItem.separator())

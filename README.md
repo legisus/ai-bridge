@@ -174,6 +174,37 @@ bridge recordStop  '{"recId":"rec-ab12cd34"}' --out manual.mp4    # → manual.m
 - The window must be **visible and not covered**: Chrome stops painting occluded windows, so the recording would show an empty page. Open the page in its own window (`newTab` with `newWindow:true`) and `activateTab` it before `recordStart`.
 - The `.mp4` is moved to `--out` by the CLI (so the app never needs access to Documents/Desktop).
 
+## Record the screen without the CLI — the toolbar panel, the menu bar, Google Meet calls
+
+- **Toolbar panel** (click the extension icon): pick what to record like a browser's "share your screen"
+  dialog — *This Chrome window* (default, optionally the page only), *Window* (a grid of live previews of
+  every window) or *Entire screen* (a preview per display); *Window sound* and *Microphone* switches;
+  *Record*. While recording: a timer and *Stop and save*. Files go to `~/Documents/Screen Recordings/`.
+- **Menu-bar menu** of the app: *Record this window* (the window in front when the menu opened), *Record
+  window ▸*, *Record entire screen*, *Microphone in recording*, *Stop and save*, with a timer in the bar.
+- **Google Meet**: on every join the call page offers to record it; *No thanks* folds the offer into a
+  pill that brings it back. The recording stops itself when you leave the call and lands in
+  `~/Documents/Meet Recordings/<date> <title> (<code>).mp4`. The microphone (macOS 15+) is a second track
+  the app mixes into the sound with ffmpeg.
+
+### Meet calls → a Telegram group, with a summary
+
+Options page → *Записи звонков → Telegram*: a rule per meeting link → a group (found with *Find groups*
+once the bot is in it) or a topic (paste the topic's *Copy link*, `https://t.me/c/<chat>/<topic>`),
+with two switches: *send the video* and *summary after the call*.
+
+- The bot token is read from the environment, `TELEGRAM_BOT_TOKEN`, or `~/.ai-browser-bridge/.env`
+  (`TELEGRAM_BOT_TOKEN=123:abc`) — never stored by the extension; rules live in
+  `~/.ai-browser-bridge/telegram.json`.
+- A bot may upload ≤ 50 MB a file: a longer recording is re-encoded small (720p, 15 fps, ~400 kbit/s) and
+  sent in parts of ~12 minutes; the original stays on disk.
+- **Summary**: the sound is transcribed on the Mac with whisper.cpp (`brew install whisper-cpp`, models
+  `ggml-large-v3-turbo-q5_0.bin` + `ggml-silero-v5.1.2.bin` in `~/.ai-browser-bridge/models/`; Metal + VAD:
+  a one-hour call takes ~2 minutes), then the `claude` CLI writes *what was discussed / agreed / tasks /
+  epics and ideas / open questions*. `<name>.transcript.txt` and `<name>.summary.md` are filed next to the
+  recording; the summary goes to the topic as a message, the transcript as a file.
+- Sending is automatic, without review: whatever is on screen or said in the call reaches the group.
+
 ## Agent mode — hand it a whole task
 
 Instead of driving the bridge command-by-command, you can hand it a complete task
@@ -286,7 +317,7 @@ scripts/      build-sea.js — Node SEA build of the `ai-bridge` binary (npm run
 macos/        menu-bar app (Swift/AppKit; Recorder.swift = ScreenCaptureKit window recorder) + build-app.sh → .app and .dmg (npm run build:mac)
 deploy/       launchd / systemd templates to run the server as a background service
 docs/         INSTALL.md (first-time setup) and CLAUDE-CODE.md (Claude Code integration)
-test/         protocol round-trip, agent ladder, native-host, recording-journal and binary tests
+test/         protocol round-trip, agent ladder, native-host, recording-journal, recorder, Telegram, summary and binary tests
 ```
 
 ## Contributing

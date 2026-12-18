@@ -3,11 +3,12 @@
 // Watches whether this tab is in a call (the red "leave call" button is on screen).
 // Every time the tab joins a call it offers to record it: a card that stays until it is
 // answered. "Не надо" (or ×) folds it into a small "● Записать звонок" button that stays
-// for the rest of the call, and the toolbar button brings the card back at any time.
+// for the rest of the call. The toolbar panel (popup.html) records the call too.
 // Recording itself is done by the macOS app (ScreenCaptureKit: this window, Chrome's
 // sound and the microphone), asked through the extension's service worker and the local
-// bridge server. When the call ends — the user leaves, the tab closes, or the toolbar
-// button is pressed — the recording stops and lands in ~/Documents/Meet Recordings/.
+// bridge server. When the call ends — the user leaves or the tab closes — or "stop" is
+// pressed in the panel or the menu bar, the recording stops and lands in
+// ~/Documents/Meet Recordings/.
 //
 // Nothing of ours is on the page while it records: the card and the button go away
 // before the first frame, and the "recording" sign is the REC badge on the toolbar
