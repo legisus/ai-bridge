@@ -196,8 +196,9 @@ with two switches: *send the video* and *summary after the call*.
 - The bot token is read from the environment, `TELEGRAM_BOT_TOKEN`, or `~/.ai-browser-bridge/.env`
   (`TELEGRAM_BOT_TOKEN=123:abc`) — never stored by the extension; rules live in
   `~/.ai-browser-bridge/telegram.json`.
-- A bot may upload ≤ 50 MB a file: a longer recording is re-encoded small (720p, 15 fps, ~400 kbit/s) and
-  sent in parts of ~12 minutes; the original stays on disk.
+- A bot may upload ≤ 50 MB a file: a bigger recording is re-encoded (720p, 10 fps, the best bitrate that
+  fits) and goes as ONE video up to ~47 minutes; a longer call is cut into the fewest equal parts
+  (an hour → 2). The original stays on disk.
 - **Summary**: the sound is transcribed on the Mac with whisper.cpp (`brew install whisper-cpp`, models
   `ggml-large-v3-turbo-q5_0.bin` + `ggml-silero-v5.1.2.bin` in `~/.ai-browser-bridge/models/`; Metal + VAD:
   a one-hour call takes ~2 minutes), then the `claude` CLI writes *what was discussed / agreed / tasks /

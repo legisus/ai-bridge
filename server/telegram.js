@@ -20,9 +20,22 @@ const ENV_FILE = path.join(DIR, ".env");
 const TMP_DIR = path.join(DIR, "telegram-parts");
 const API = process.env.AI_BRIDGE_TG_API || "https://api.telegram.org";
 const MAX_BYTES = Number(process.env.AI_BRIDGE_TG_MAX_BYTES) || 49 * 1024 * 1024;
-// the small encode: video bitrate ceiling + audio, and the part length that keeps a part under ~45 MB
-const ENC = { height: 720, fps: 15, vKbps: 350, vMaxKbps: 450, aKbps: 48 };
-const PART_SEC = Number(process.env.AI_BRIDGE_TG_PART_SEC) || Math.floor((45 * 8 * 1000) / (ENC.vMaxKbps + ENC.aKbps));
+// the small encode. A call goes as ONE video while it fits the bot's 50 MB at a watchable bitrate
+// (720p, 10 fps — a shared screen reads fine at ~150 kbit/s); only a longer one (≈ 48 min+) is cut,
+// into equal parts, each again at the best bitrate that fits.
+const ENC = { height: 720, fps: 10, vMinKbps: 100, vMaxKbps: 450, aKbps: 32, fill: 0.92 };
+const PART_SEC = Number(process.env.AI_BRIDGE_TG_PART_SEC) || 0;   // tests: force a part length
+
+// durationSec → { parts, partSec, vKbps }: the fewest equal parts that keep vKbps ≥ vMinKbps
+function encodePlan(durationSec, maxBytes = MAX_BYTES) {
+  const d = Math.max(1, Number(durationSec) || 1);
+  const bits = maxBytes * ENC.fill * 8;
+  const fitV = (sec) => Math.floor(bits / sec / 1000) - ENC.aKbps;
+  let parts = PART_SEC ? Math.ceil(d / PART_SEC) : 1;
+  if (!PART_SEC) while (fitV(Math.ceil(d / parts)) < ENC.vMinKbps && parts < 50) parts++;
+  const partSec = PART_SEC || Math.ceil(d / parts);
+  return { parts, partSec, vKbps: Math.max(30, Math.min(ENC.vMaxKbps, fitV(partSec))) };
+}
 
 function err(code, message) { const e = new Error(message); e.code = code; return e; }
 
@@ -180,31 +193,53 @@ function findFfmpeg() {
   return null;
 }
 
-// The ffmpeg args that re-encode src small and cut it into PART_SEC pieces dir/part-000.mp4, …
-function encodeArgs(src, dir) {
+// The ffmpeg args that re-encode src small and cut it into plan.partSec pieces dir/part-000.mp4, …
+function encodeArgs(src, dir, plan) {
+  const v = plan.vKbps;
   return ["-hide_banner", "-loglevel", "error", "-y", "-i", src,
     "-map", "0:v:0", "-map", "0:a:0?",
     "-vf", `scale=-2:'min(${ENC.height},ih)',fps=${ENC.fps}`,
-    "-c:v", "libx264", "-preset", "veryfast", "-b:v", `${ENC.vKbps}k`, "-maxrate", `${ENC.vMaxKbps}k`, "-bufsize", `${ENC.vMaxKbps * 2}k`,
-    "-pix_fmt", "yuv420p", "-force_key_frames", `expr:gte(t,n_forced*${PART_SEC})`,
+    "-c:v", "libx264", "-preset", "veryfast", "-b:v", `${v}k`, "-maxrate", `${Math.round(v * 1.3)}k`, "-bufsize", `${v * 2}k`,
+    "-pix_fmt", "yuv420p", "-force_key_frames", `expr:gte(t,n_forced*${plan.partSec})`,
     "-c:a", "aac", "-b:a", `${ENC.aKbps}k`, "-ac", "1",
-    "-f", "segment", "-segment_time", String(PART_SEC), "-reset_timestamps", "1",
+    "-f", "segment", "-segment_time", String(plan.partSec), "-reset_timestamps", "1",
     "-segment_format_options", "movflags=+faststart",
     path.join(dir, "part-%03d.mp4")];
 }
 
-async function prepareParts(file, jobId) {
+// the length of a media file in seconds, from ffprobe next to ffmpeg (0 when it cannot tell)
+function probeDuration(ff, file) {
+  return new Promise((resolve) => {
+    const probe = path.join(path.dirname(ff), "ffprobe");
+    if (!fs.existsSync(probe)) return resolve(0);
+    const p = spawn(probe, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    p.stdout.on("data", (d) => { out += d; });
+    p.on("error", () => resolve(0));   // noreport: no duration → the caller falls back to the size estimate
+    p.on("close", () => resolve(Number(out.trim()) || 0));
+  });
+}
+
+async function prepareParts(file, jobId, durationSec) {
   if (fs.statSync(file).size <= MAX_BYTES) return { parts: [file], dir: null };
   const ff = findFfmpeg();
   if (!ff) throw err("ffmpeg", "запись больше 50 МБ, а ffmpeg, чтобы её сжать, не найден");
+  // the recorder's own ~4 Mbit/s is the fallback guess when ffprobe is missing
+  const dur = (await probeDuration(ff, file)) || durationSec || fs.statSync(file).size * 8 / 4e6;
   const dir = path.join(TMP_DIR, jobId);
   fs.mkdirSync(dir, { recursive: true });
-  await run(ff, encodeArgs(file, dir));
-  const parts = fs.readdirSync(dir).filter((f) => /^part-\d+\.mp4$/.test(f)).sort().map((f) => path.join(dir, f));
-  if (!parts.length) throw err("ffmpeg", "ffmpeg не выдал ни одной части");
-  const big = parts.find((p) => fs.statSync(p).size > 50 * 1024 * 1024);
-  if (big) throw err("too_big", `часть ${path.basename(big)} всё равно больше 50 МБ`);
-  return { parts, dir };
+  let plan = encodePlan(dur);
+  for (let attempt = 1; ; attempt++) {
+    for (const f of fs.readdirSync(dir)) fs.unlinkSync(path.join(dir, f));
+    await run(ff, encodeArgs(file, dir, plan));
+    const parts = fs.readdirSync(dir).filter((f) => /^part-\d+\.mp4$/.test(f)).sort().map((f) => path.join(dir, f));
+    if (!parts.length) throw err("ffmpeg", "ffmpeg не выдал ни одной части");
+    const big = parts.find((p) => fs.statSync(p).size > MAX_BYTES);
+    if (!big) return { parts, dir };
+    // a busy screen can overshoot the average: once more, a third lower
+    if (attempt >= 2) throw err("too_big", `часть ${path.basename(big)} всё равно больше 50 МБ`);
+    plan = { ...plan, vKbps: Math.max(30, Math.round(plan.vKbps * 0.66)) };
+  }
 }
 
 async function sendVideo(chatId, file, caption, threadId) {
@@ -242,7 +277,7 @@ function captionFor({ code, title, startedAt, durationSec }) {
   return `Звонок Google Meet${name && name !== code ? ` «${name.slice(0, 80)}»` : ""} (${code}) · ${when}${len}`;
 }
 
-function startJob({ file, chatId, chatTitle, threadId, caption }) {
+function startJob({ file, chatId, chatTitle, threadId, caption, durationSec }) {
   const id = "tg-" + crypto.randomBytes(4).toString("hex");
   const job = { id, file, chatId, threadId: threadId || null, chatTitle: chatTitle || chatId, state: "preparing", part: 0, parts: 0, error: "", at: Date.now() };
   jobs.set(id, job);
@@ -250,7 +285,7 @@ function startJob({ file, chatId, chatTitle, threadId, caption }) {
   (async () => {
     let dir = null;
     try {
-      const prep = await prepareParts(file, id);
+      const prep = await prepareParts(file, id, durationSec);
       dir = prep.dir;
       job.parts = prep.parts.length;
       job.state = "sending";
@@ -337,6 +372,6 @@ const getJobs = (ids) => (Array.isArray(ids) ? ids : [...jobs.keys()]).map((id) 
 
 module.exports = {
   meetCode, tgLink, readEnvFile, botToken, loadConfig, saveRules, cleanRules, ruleFor,
-  status, knownChats, testMessage, startJob, startSummaryJob, getJobs, captionFor, encodeArgs, prepareParts,
+  status, knownChats, testMessage, startJob, startSummaryJob, getJobs, captionFor, encodeArgs, encodePlan, prepareParts,
   CONFIG_FILE, ENV_FILE, PART_SEC,
 };

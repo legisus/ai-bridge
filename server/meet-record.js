@@ -106,7 +106,7 @@ async function handleExtRequest(cmd, p = {}) {
           res.telegram = { chatTitle: rule.chatTitle || rule.chatId, jobIds: [] };
           if (rule.video !== false) {
             const job = tg.startJob({ file: r.file, chatId: rule.chatId, chatTitle: rule.chatTitle, threadId: rule.threadId,
-              caption: tg.captionFor({ ...meet, durationSec: r.durationSec }) });
+              caption: tg.captionFor({ ...meet, durationSec: r.durationSec }), durationSec: r.durationSec });
             res.telegram.jobId = job.id;
             res.telegram.jobIds.push(job.id);
           }

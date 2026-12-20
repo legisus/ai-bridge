@@ -39,6 +39,26 @@ const ok = (name) => { passed++; console.log("ok -", name); };
   process.env.AI_BRIDGE_TG_PART_SEC = "2";
   const tg = require("../server/telegram");
 
+  // the encode plan: one video while it fits, then the fewest equal parts
+  {
+    const saved = process.env.AI_BRIDGE_TG_PART_SEC;
+    delete process.env.AI_BRIDGE_TG_PART_SEC;
+    delete require.cache[require.resolve("../server/telegram")];
+    const plain = require("../server/telegram");
+    const MB49 = 49 * 1024 * 1024;
+    const p33 = plain.encodePlan(33 * 60, MB49);
+    assert.strictEqual(p33.parts, 1, "a 33-minute call is one video");
+    assert.ok(p33.vKbps >= 150 && p33.vKbps <= 170, `33 min: ${p33.vKbps}k`);
+    assert.strictEqual(plain.encodePlan(5 * 60, MB49).vKbps, 450, "a short call keeps the ceiling");
+    const p60 = plain.encodePlan(60 * 60, MB49);
+    assert.strictEqual(p60.parts, 2);
+    assert.strictEqual(p60.partSec, 1800);
+    assert.ok(plain.encodePlan(180 * 60, MB49).vKbps >= 100, "parts never go under the floor");
+    process.env.AI_BRIDGE_TG_PART_SEC = saved;
+    delete require.cache[require.resolve("../server/telegram")];
+  }
+  ok("encodePlan");
+
   // meeting links
   assert.strictEqual(tg.meetCode("https://meet.google.com/thf-zfks-atc"), "thf-zfks-atc");
   assert.strictEqual(tg.meetCode("https://meet.google.com/thf-zfks-atc?authuser=1"), "thf-zfks-atc");
