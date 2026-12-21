@@ -95,7 +95,7 @@ const ok = (name) => { passed++; console.log("ok -", name); };
   const saved = tg.saveRules([{ meet: "https://meet.google.com/abc-defg-hij", chatId: "-1001234567890", chatTitle: "Team chat" }]);
   assert.deepStrictEqual(saved, [{ meet: "abc-defg-hij", chatId: "-1001234567890", chatTitle: "Team chat" }]);
   assert.strictEqual(tg.ruleFor("abc-defg-hij").chatTitle, "Team chat");
-  assert.strictEqual(tg.ruleFor("abc-defg-hij"), null);
+  assert.strictEqual(tg.ruleFor("qrs-tuvw-xyz"), null);
   assert.deepStrictEqual(tg.saveRules([{ meet: "abc-defg-hij", chatId: "-1001112223334", threadId: "42" }])[0].threadId, 42);
   assert.throws(() => tg.saveRules([{ meet: "abc-defg-hij", chatId: "-1001112223334", threadId: "general" }]), /топика/);
   tg.saveRules([{ meet: "https://meet.google.com/abc-defg-hij", chatId: "-1001234567890", chatTitle: "Team chat" }]);
