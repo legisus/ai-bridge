@@ -62,10 +62,10 @@ printf '## Кратко\\nЛендинг до пятницы <b>&</b> текст
   fs.writeFileSync(path.join(HOME, ".env"), "TELEGRAM_BOT_TOKEN=123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n");
   const tg = require("../server/telegram");
 
-  const rec = path.join(HOME, "2026-12-18 14-05 Планёрка (thf-zfks-atc).mp4");
+  const rec = path.join(HOME, "2026-12-18 14-05 Планёрка (abc-defg-hij).mp4");
   execFileSync(ff, ["-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=300", "-f", "lavfi", "-i", "color=size=320x240", "-t", "2", "-shortest", rec]);
-  const meet = { code: "thf-zfks-atc", title: "Планёрка - Google Meet", startedAt: new Date(2026, 11, 18, 14, 5).getTime() };
-  const rule = { meet: "thf-zfks-atc", chatId: "-1003738156954", chatTitle: "Second brain", threadId: 1552 };
+  const meet = { code: "abc-defg-hij", title: "Планёрка - Google Meet", startedAt: new Date(2026, 11, 18, 14, 5).getTime() };
+  const rule = { meet: "abc-defg-hij", chatId: "-1001112223334", chatTitle: "Team chat", threadId: 42 };
   const job = tg.startSummaryJob({ file: rec, meet, rule, durationSec: 3725 });
   for (let i = 0; i < 100 && !["done", "failed"].includes(tg.getJobs([job.id])[0].state); i++) await new Promise((r) => setTimeout(r, 100));
   const j = tg.getJobs([job.id])[0];
@@ -75,21 +75,21 @@ printf '## Кратко\\nЛендинг до пятницы <b>&</b> текст
   assert.strictEqual(fs.readFileSync(base + ".transcript.txt", "utf8"),
     "[00:11] Давай сделаем лендинг до пятницы.\n[01:02] Данил берёт, я пишу тексты, потом созвон в понедельник по эпику маркетолога.\n[1:02:03] Всё, пока.\n");
   const md = fs.readFileSync(base + ".summary.md", "utf8");
-  assert.ok(md.startsWith("# Звонок Google Meet «Планёрка» (thf-zfks-atc) · 2026-12-18 14:05 · 62 мин\n"));
+  assert.ok(md.startsWith("# Звонок Google Meet «Планёрка» (abc-defg-hij) · 2026-12-18 14:05 · 62 мин\n"));
   assert.ok(md.includes("## Задачи"));
   assert.strictEqual(j.file, base + ".summary.md");
   // claude got the meeting line + the transcript on stdin, ran with tools off and no session saved
   const stdin = fs.readFileSync(path.join(HOME, "claude-stdin.txt"), "utf8");
-  assert.ok(stdin.startsWith("Встреча: Планёрка - Google Meet (thf-zfks-atc), 2026-12-18 14:05 · 62 мин."));
+  assert.ok(stdin.startsWith("Встреча: Планёрка - Google Meet (abc-defg-hij), 2026-12-18 14:05 · 62 мин."));
   assert.ok(stdin.includes("[01:02] Данил берёт"));
   const args = fs.readFileSync(path.join(HOME, "claude-args.txt"), "utf8");
   assert.ok(args.includes("--no-session-persistence") && args.includes("--tools"));
   // Telegram: the summary as HTML into the topic, then the transcript as a file
   assert.deepStrictEqual(calls.map((c) => c.method), ["sendMessage", "sendDocument"]);
   const msg = JSON.parse(calls[0].body);
-  assert.strictEqual(msg.message_thread_id, 1552);
+  assert.strictEqual(msg.message_thread_id, 42);
   assert.strictEqual(msg.parse_mode, "HTML");
-  assert.ok(msg.text.startsWith("<b>Сводка звонка</b> · «Планёрка» (thf-zfks-atc)"));
+  assert.ok(msg.text.startsWith("<b>Сводка звонка</b> · «Планёрка» (abc-defg-hij)"));
   assert.ok(msg.text.includes("<b>Кратко</b>\nЛендинг до пятницы &lt;b&gt;&amp;&lt;/b&gt; тексты.") && msg.text.includes("• Данил — лендинг — пятница"));
   assert.ok(calls[1].body.includes('name="message_thread_id"') && calls[1].body.includes(".transcript.txt"));
   ok("startSummaryJob: transcript + summary filed, posted to the topic");

@@ -40,7 +40,7 @@ function encodePlan(durationSec, maxBytes = MAX_BYTES) {
 function err(code, message) { const e = new Error(message); e.code = code; return e; }
 
 const MEET_CODE = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
-// "https://meet.google.com/thf-zfks-atc?authuser=0", "meet.google.com/thf-zfks-atc", "thf-zfks-atc" → "thf-zfks-atc"
+// "https://meet.google.com/abc-defg-hij?authuser=0", "meet.google.com/abc-defg-hij", "abc-defg-hij" → "abc-defg-hij"
 function meetCode(input) {
   const s = String(input || "").trim().toLowerCase();
   const m = s.match(/(?:meet\.google\.com\/)?([a-z]{3}-[a-z]{4}-[a-z]{3})(?:$|[/?#\s])/);
@@ -48,9 +48,9 @@ function meetCode(input) {
 }
 
 // A link to a group or to a topic in it, as Telegram's "Copy link" gives it:
-//   https://t.me/c/3738156954/1552        → {chatId:"-1003738156954", threadId:1552}  (a topic)
-//   https://t.me/c/3738156954/1552/1600   → the same topic (a message in it)
-//   https://t.me/c/3738156954             → {chatId:"-1003738156954"}
+//   https://t.me/c/1112223334/42        → {chatId:"-1001112223334", threadId:42}  (a topic)
+//   https://t.me/c/1112223334/42/1600   → the same topic (a message in it)
+//   https://t.me/c/1112223334             → {chatId:"-1001112223334"}
 // null when it is not such a link.
 function tgLink(input) {
   const m = String(input || "").trim().match(/^(?:https?:\/\/)?t\.me\/c\/(\d{5,})(?:\/(\d+))?(?:\/(\d+))?\/?(?:[?#].*)?$/i);

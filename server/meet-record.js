@@ -26,7 +26,7 @@ function safePart(s) {
   return String(s || "").replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim();
 }
 
-// "2026-12-10 19-15 OG Meet (uky-rswz-acq).mp4" — local time of the start, the meeting's
+// "2026-12-10 19-15 OG Meet (xyz-abcd-efg).mp4" — local time of the start, the meeting's
 // name from the tab title ("Meet - OG: Meet" → "OG Meet"), the meeting code.
 function meetFileName({ startedAt, title, code }) {
   const d = new Date(startedAt || Date.now());

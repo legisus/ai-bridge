@@ -17,8 +17,8 @@ process.env.AI_BRIDGE_MEET_DIR = path.join(DIR, "meet");
 process.env.AI_BRIDGE_SCREEN_DIR = path.join(DIR, "screen");
 const { meetFileName, startParams } = require("../server/meet-record");
 const at = new Date(2026, 11, 10, 19, 15).getTime();
-assert(meetFileName({ startedAt: at, title: "Meet - OG: Meet", code: "uky-rswz-acq" }) === "2026-12-10 19-15 OG Meet (uky-rswz-acq).mp4", "name: date, meeting title, code");
-assert(meetFileName({ startedAt: at, title: "Meet", code: "uky-rswz-acq" }) === "2026-12-10 19-15 Meet (uky-rswz-acq).mp4", "name: bare Meet title");
+assert(meetFileName({ startedAt: at, title: "Meet - OG: Meet", code: "xyz-abcd-efg" }) === "2026-12-10 19-15 OG Meet (xyz-abcd-efg).mp4", "name: date, meeting title, code");
+assert(meetFileName({ startedAt: at, title: "Meet", code: "xyz-abcd-efg" }) === "2026-12-10 19-15 Meet (xyz-abcd-efg).mp4", "name: bare Meet title");
 assert(meetFileName({ startedAt: at, title: "Meet – a/b\\c", code: "../x" }) === "2026-12-10 19-15 a b c.mp4", "name: no path characters, bad code dropped");
 
 // what the panel / the Meet card asks for → what the app is asked to record, and where it saves
@@ -28,8 +28,8 @@ assert(pc.window === "Docs" && pc.crop.top === 88 && pc.mic === false && pc.audi
 const pw = startParams({ source: { type: "window", windowId: 42 } });
 assert(pw.windowId === 42 && pw.mic === true && !pw.window, "startParams: another window by id, microphone on by default");
 assert(startParams({ source: { type: "display" } }).display === true, "startParams: the whole screen");
-const pm = startParams({ source: { type: "chrome", title: "Meet - x" }, meet: { title: "Meet - OG: Meet", code: "uky-rswz-acq" } });
-assert(pm.saveDir === path.join(DIR, "meet") && /OG Meet \(uky-rswz-acq\)\.mp4$/.test(pm.name) && pm.cursor === false, "startParams: a Meet call goes to Meet Recordings with the meeting's name, no cursor");
+const pm = startParams({ source: { type: "chrome", title: "Meet - x" }, meet: { title: "Meet - OG: Meet", code: "xyz-abcd-efg" } });
+assert(pm.saveDir === path.join(DIR, "meet") && /OG Meet \(xyz-abcd-efg\)\.mp4$/.test(pm.name) && pm.cursor === false, "startParams: a Meet call goes to Meet Recordings with the meeting's name, no cursor");
 for (const [src, what] of [[{}, "no source"], [{ type: "chrome" }, "no title"], [{ type: "window", windowId: "7" }, "bad window id"]]) {
   let code = ""; try { startParams({ source: src }); } catch (e) { code = e.code; }
   assert(code === "bad_request", `startParams refuses: ${what}`);

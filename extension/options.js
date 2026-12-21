@@ -112,7 +112,7 @@ $("tgFind").onclick = async () => {
   if (!res.chats.length) tgSay("Добавьте бота в группу и напишите там сообщение, потом нажмите ещё раз", false);
 };
 
-// "https://t.me/c/3738156954/1552[/msg]" → {chatId:"-1003738156954", threadId:1552} (Telegram's "Copy link" of a topic)
+// "https://t.me/c/1112223334/42[/msg]" → {chatId:"-1001112223334", threadId:42} (Telegram's "Copy link" of a topic)
 function tgLink(s) {
   const m = String(s || "").trim().match(/^(?:https?:\/\/)?t\.me\/c\/(\d{5,})(?:\/(\d+))?(?:\/\d+)?\/?(?:[?#].*)?$/i);
   return m ? { chatId: "-100" + m[1], threadId: m[2] ? Number(m[2]) : null } : null;
