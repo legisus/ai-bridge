@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Запись экрана</title>
+<style>
+  :root { color-scheme: light dark; --fg:#202124; --muted:#5f6368; --line:#dadce0; --bg:#fff; --soft:#f1f3f4; --accent:#1a73e8; --rec:#d93025; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e8eaed; --muted:#9aa0a6; --line:#3c4043; --bg:#202124; --soft:#2d2e30; --accent:#8ab4f8; --rec:#f28b82; } }
+  * { box-sizing: border-box; }
+  body { margin:0; width:440px; font:13px/1.4 system-ui,-apple-system,sans-serif; color:var(--fg); background:var(--bg); }
+  .wrap { padding:14px 16px 12px; }
+  h1 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--rec); flex:none; }
+  .rec .dot { animation:blink 1.2s infinite; } @keyframes blink { 50% { opacity:.25; } }
+  .label { font-size:12px; color:var(--muted); margin:10px 0 6px; text-transform:uppercase; letter-spacing:.04em; }
+  .opt { display:flex; gap:8px; align-items:flex-start; padding:7px 8px; border-radius:8px; cursor:pointer; }
+  .opt:hover { background:var(--soft); }
+  .opt input { margin:2px 0 0; }
+  .opt b { font-weight:600; } .opt .s { color:var(--muted); font-size:12px; word-break:break-word; }
+  .sub { margin:2px 0 0 26px; display:flex; gap:6px; align-items:center; color:var(--muted); font-size:12px; cursor:pointer; }
+  select { width:100%; margin-top:4px; font:inherit; padding:4px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:16px; padding:4px 8px; } .row label { display:flex; gap:6px; align-items:center; cursor:pointer; }
+  .hint { margin:8px 0 0; padding:8px 10px; border-radius:8px; background:var(--soft); font-size:12px; color:var(--muted); }
+  button.big { width:100%; margin-top:12px; padding:10px; border:0; border-radius:20px; font:600 14px system-ui,-apple-system,sans-serif; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; gap:8px; background:var(--rec); color:#fff; }
+  button.big:disabled { opacity:.5; cursor:default; }
+  button.big.stop { background:var(--fg); color:var(--bg); }
+  .foot { margin-top:12px; padding-top:10px; border-top:1px solid var(--line); font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:6px; }
+  a { color:var(--accent); cursor:pointer; text-decoration:none; } a:hover { text-decoration:underline; }
+  .err { color:var(--rec); }
+  .time { font-variant-numeric:tabular-nums; font-size:22px; font-weight:600; margin:4px 0; }
+  .tabs { display:flex; gap:4px; padding:3px; border-radius:10px; background:var(--soft); }
+  .tabs button { flex:1; border:0; background:none; padding:7px 6px; border-radius:8px; font:600 12.5px system-ui,-apple-system,sans-serif; color:var(--muted); cursor:pointer; }
+  .tabs button.on { background:var(--bg); color:var(--fg); box-shadow:0 1px 2px rgba(0,0,0,.15); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; max-height:330px; overflow-y:auto; padding:2px; }
+  .grid.one { grid-template-columns:1fr; }
+  .card { border:2px solid transparent; border-radius:10px; padding:6px; cursor:pointer; background:none; text-align:left; color:inherit; font:inherit; }
+  .card:hover { background:var(--soft); }
+  .card.on { border-color:var(--accent); background:var(--soft); }
+  .shot { width:100%; aspect-ratio:16/10; border-radius:6px; background:#000 center/contain no-repeat; display:flex; align-items:center; justify-content:center; color:#9aa0a6; font-size:11px; }
+  .card .t { margin-top:5px; font-size:12px; line-height:1.3; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
+  .card .a { font-weight:600; }
+  .empty { color:var(--muted); font-size:12px; padding:20px 4px; text-align:center; grid-column:1/-1; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title"><span class="dot"></span><span id="titleText">Запись экрана</span></h1>
+
+  <div id="loading" class="s">Подключаюсь…</div>
+
+  <section id="idle" hidden>
+    <div class="tabs" role="tablist">
+      <button id="tabChrome" class="on" data-kind="chrome">Это окно Chrome</button>
+      <button id="tabWindow" data-kind="window">Окно</button>
+      <button id="tabDisplay" data-kind="display">Весь экран</button>
+    </div>
+    <div id="paneChrome">
+      <div class="grid one"><div class="card on"><div class="shot" id="chromeShot">превью…</div><div class="t" id="chromeTitle"></div></div></div>
+      <label class="sub" style="margin-left:6px"><input type="checkbox" id="pageOnly" checked>Только страница — без вкладок и адресной строки</label>
+    </div>
+    <div id="paneWindow" hidden><div class="grid" id="winGrid"><div class="empty">Загружаю окна…</div></div></div>
+    <div id="paneDisplay" hidden><div class="grid" id="dispGrid"><div class="empty">Загружаю экраны…</div></div></div>
+
+    <div class="label">Звук</div>
+    <div class="row">
+      <label><input type="checkbox" id="audio" checked>Звук окна</label>
+      <label><input type="checkbox" id="mic" checked>Микрофон</label>
+    </div>
+    <div class="hint" id="meetHint" hidden>Это звонок Google Meet: запись остановится сама, когда вы выйдете из звонка, и ляжет в «Документы → Meet Recordings».</div>
+    <div class="hint" id="meetTg" hidden></div>
+    <button class="big" id="start"><span class="dot" style="background:#fff"></span>Записать</button>
+  </section>
+
+  <section id="recording" hidden>
+    <div class="s" id="recLabel"></div>
+    <div class="time" id="recTime">00:00</div>
+    <div class="s" id="recNote">Запись идёт, даже если закрыть эту панель. Остановить можно здесь или в меню AI Browser Bridge в строке меню.</div>
+    <button class="big stop" id="stop">■ Остановить и сохранить</button>
+  </section>
+
+  <section id="saving" hidden><div class="s">Сохраняю запись… Длинную запись со звуком микрофона сводить дольше — до минуты.</div></section>
+
+  <section id="problem" hidden><div class="err" id="problemText"></div></section>
+
+  <div class="foot">
+    <div id="last" hidden></div>
+    <div><a id="openFolder">Открыть папку записей</a></div>
+  </div>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>

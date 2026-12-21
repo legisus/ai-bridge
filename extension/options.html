@@ -10,6 +10,11 @@
     button { margin-top: 20px; padding: 8px 22px; font-size: 14px; }
     .hint { color: #666; font-size: 12.5px; margin-top: 3px; }
     #status { margin-left: 12px; color: #0a7d38; }
+    .rule { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; margin-top: 6px; }
+    .rule code { flex: none; }
+    .rule .to { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rule button { margin-top: 0; padding: 4px 10px; font-size: 12.5px; }
+    .ok { color: #0a7d38; } .bad { color: #c5221f; }
   </style>
 </head>
 <body>
@@ -38,6 +43,30 @@
   <div class="hint">Release the debugger (and clear its banner) on tabs with no command for this long. A later command re-attaches automatically.</div>
 
   <button id="save">Save</button><span id="status"></span>
+
+  <h3 style="margin-top:40px">Записи звонков → Telegram</h3>
+  <p class="hint" style="font-size:13.5px">Когда запись звонка Google Meet сохранится, бот отправит её и сводку звонка в группу, которую вы выбрали для этой встречи.
+    Файлы больше 50 МБ (это ограничение Telegram для ботов) сжимаются до 720p и уходят частями примерно по 12 минут. Оригинал остаётся в «Документы → Meet Recordings».</p>
+  <div id="tgBot" class="hint" style="font-size:13.5px">Проверяю бота…</div>
+
+  <div id="tgRules" style="margin-top:14px"></div>
+
+  <label>Ссылка на встречу</label>
+  <input id="tgMeet" placeholder="https://meet.google.com/abc-defg-hij">
+  <label>Группа</label>
+  <div style="display:flex;gap:8px;align-items:center">
+    <select id="tgChat" style="flex:1;padding:7px"><option value="">— сначала «Найти группы» —</option></select>
+    <button id="tgFind" type="button" style="margin-top:0">Найти группы</button>
+  </div>
+  <input id="tgChatId" placeholder="или id группы вручную: -1001234567890" style="margin-top:6px">
+  <div class="hint">Добавьте бота в группу и напишите там любое сообщение — после этого группа появится в «Найти группы».</div>
+  <label>Топик (необязательно)</label>
+  <input id="tgThread" placeholder="https://t.me/c/1112223334/42 — ссылка на топик или его номер">
+  <div class="hint">В группе с топиками: правой кнопкой по топику → «Копировать ссылку». Ссылка задаёт и группу, и топик сразу. Без топика запись уйдёт в «Общий».</div>
+  <label style="font-weight:400"><input id="tgVideo" type="checkbox" checked style="width:auto;margin-right:6px;vertical-align:middle">Отправлять видео записи</label>
+  <label style="font-weight:400;margin-top:6px"><input id="tgSummary" type="checkbox" checked style="width:auto;margin-right:6px;vertical-align:middle">Сводка после звонка: о чём говорили, о чём договорились, задачи, эпики и идеи</label>
+  <div class="hint">Речь распознаётся на этом Mac (whisper.cpp), сводку пишет Claude. Сводка и расшифровка ложатся рядом с записью и уходят в ту же группу — через пару минут после конца звонка.</div>
+  <button id="tgAdd" type="button">Добавить правило</button><span id="tgMsg" style="margin-left:12px"></span>
   <script src="options.js"></script>
 </body>
 </html>
