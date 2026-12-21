@@ -14,7 +14,7 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const file = path.join(process.env.AI_BRIDGE_HOME, "channels-sessions.json");
 const dir = path.join(process.env.AI_BRIDGE_HOME, "sessions");
 assert(S.SESSIONS_FILE === file && S.SESSIONS_DIR === dir, "paths live under AI_BRIDGE_HOME");
-assert(S.MODELS.opus === "claude-opus-5-5" && S.MODELS.fable === "claude-fable-5-1" && S.MODELS.haiku === "claude-haiku-5-5" && S.MAX_PER_SENDER === 10 && eq(S.RESERVED, ["agent", "all", "none"]), "constants");
+assert(S.MODELS.opus === "claude-opus-5-6" && S.MODELS.fable === "claude-fable-5-1" && S.MODELS.haiku === "claude-haiku-5-5" && S.MAX_PER_SENDER === 10 && eq(S.RESERVED, ["agent", "all", "none"]), "constants");
 
 const owner = { channel: "fake", accountId: "default", senderId: "42", chatId: "42" };
 const other = { channel: "fake", accountId: "default", senderId: "43", chatId: "43" };
@@ -41,7 +41,7 @@ assert(/^[0-9a-f]{12}$/.test(r.id) && /^[0-9a-f-]{36}$/.test(r.claudeSessionId) 
 assert(r.channel === "fake" && r.accountId === "default" && r.senderId === "42" && r.chatId === "42" && r.createdAt && r.lastUsedAt === r.createdAt, "create: owner fields and timestamps");
 assert((fs.statSync(store.dirOf(r.id)).mode & 0o777) === 0o700 && (fs.statSync(file).mode & 0o777) === 0o600, "create: dir 0700, file 0600");
 assert(store.current(owner).id === r.id && store.current(other) === null && store.current(acct2) === null, "create: current for its owner only (sender id alone is not identity)");
-assert(store.create(owner, "tz", "opus").model === "claude-opus-5-5", "create: model key mapped (default is fable, opus by name)");
+assert(store.create(owner, "tz", "opus").model === "claude-opus-5-6", "create: model key mapped (default is fable, opus by name)");
 for (const [name, model, msg] of [["turo", "opus", "already used"], ["TURO", "opus", "already used"], ["agent", "opus", "invalid"], ["x", "gpt", "unknown model"]]) {
   let e = null; try { store.create(owner, name, model); } catch (err) { e = err; }
   assert(e && e.message.includes(msg), `create: refuses ${name}/${model}`);

@@ -68,12 +68,12 @@ const { TOKEN, advanceClock, tick, until, fakeAdapter, fakeRunAgent, build } = r
     assert(state.queue().length === 3, "dedup: replayed event id not queued twice");
 
     // progress coalescing: first progress message immediately, next within 15 s suppressed
-    ra.calls[0].opts.onProgress({ stage: "ops:opus-5.5" });
+    ra.calls[0].opts.onProgress({ stage: "ops:opus-5.6" });
     ra.calls[0].opts.onProgress({ stage: "judge:fable-5.1" });
     await tick();
     const ackId = a.sent.findIndex((s) => s.text === "⏳ working on it") + 1;
     const pEdits = a.sent.filter((s) => s.type === "edit");
-    assert(pEdits.length === 1 && pEdits[0].messageId === ackId && /^⏳ working on it · ops:opus-5\.5 · \d+[smhd]/.test(pEdits[0].text) && !a.texts().some((t) => t.startsWith("… ")), "progress: edits the ack in place (one edit per 15 s), never a new message");
+    assert(pEdits.length === 1 && pEdits[0].messageId === ackId && /^⏳ working on it · ops:opus-5\.6 · \d+[smhd]/.test(pEdits[0].text) && !a.texts().some((t) => t.startsWith("… ")), "progress: edits the ack in place (one edit per 15 s), never a new message");
 
     // completion: verdict, evidence, file; symlink skipped; token redacted; the ack ends as "done in …"
     const cwd = ra.calls[0].opts.cwd;

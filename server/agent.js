@@ -31,12 +31,12 @@ const recipes = require("./recipe");
 const jobs = require("./jobs");
 const restrictedRun = require("./channels/restricted");
 
-const RECIPE_MODEL = process.env.AI_BRIDGE_RECIPE_MODEL || "claude-opus-5-5";
+const RECIPE_MODEL = process.env.AI_BRIDGE_RECIPE_MODEL || "claude-opus-5-6";
 // Cheap classifier that settles "is this the same job?" when word overlap is inconclusive.
 const MATCH_MODEL = process.env.AI_BRIDGE_MATCH_MODEL || "claude-haiku-5-5";
 
 const OPS_LADDER = [
-  { model: "claude-opus-5-5", label: "opus-5.5" },
+  { model: "claude-opus-5-6", label: "opus-5.6" },
   { model: "claude-fable-5-1", label: "fable-5.1" },
   { engine: "codex", model: "gpt-6-astra", effort: "medium", label: "astra-6" },
 ];
@@ -844,7 +844,7 @@ async function main(argv) {
   }
   const task = rest.join(" ").trim();
   if (!task) {
-    console.error('usage: bridge agent "task description" [--timeout ms] [--verbose] [--start opus-5.5|fable-5.1|astra-6] [--only] [--job name|none] [--params json] [--no-repair] [--no-auto] [--keep-tabs]');
+    console.error('usage: bridge agent "task description" [--timeout ms] [--verbose] [--start opus-5.6|fable-5.1|astra-6] [--only] [--job name|none] [--params json] [--no-repair] [--no-auto] [--keep-tabs]');
     process.exit(2);
   }
 

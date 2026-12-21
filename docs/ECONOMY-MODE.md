@@ -72,7 +72,7 @@ it unchanged. On a failing step it captures a `snapshot` digest of the tab and
 closes the tab.
 
 ```bash
-bridge recipe propose <job> [--runs 3]   # learn from the job's last 3 passing regular runs (claude-opus-5-5)
+bridge recipe propose <job> [--runs 3]   # learn from the job's last 3 passing regular runs (claude-opus-5-6)
 bridge recipe run <job> [--params json]  # replay by hand, zero tokens
 bridge recipe show <job> | validate <file> | import <file>
 bridge jobs                              # per-job mode / risk / audit progress / canary countdown

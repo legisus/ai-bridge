@@ -58,7 +58,7 @@ function mockRun(judgeVerdicts) {
     const r = await runAgent("test task", {}, m.run);
     assert(r.verdict.verdict === "pass", "ladder: pass on first rung");
     assert(m.calls.length === 2, "ladder: exactly 2 calls (opus ops + judge)");
-    assert(m.calls[0].model === "claude-opus-5-5", "ladder: first ops model is opus 5.5");
+    assert(m.calls[0].model === "claude-opus-5-6", "ladder: first ops model is opus 5.6");
     assert(m.calls[1].model === JUDGE_MODEL, "ladder: judge is fable");
   }
 
@@ -222,7 +222,7 @@ function mockRun(judgeVerdicts) {
     m = mockRun(['{"verdict":"pass","feedback":"done by model"}']);
     r = await runAgent("pull", { job: "toll", runId: "eco00000007" }, m.run, deps);
     assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass", "fallback: economy failure completes via the ladder");
-    assert(m.calls[0].model === "claude-opus-5-5" && m.calls[0].prompt.includes("LOGIN REQUIRED"), "fallback: ops model told why the recipe failed");
+    assert(m.calls[0].model === "claude-opus-5-6" && m.calls[0].prompt.includes("LOGIN REQUIRED"), "fallback: ops model told why the recipe failed");
     assert(r.repaired && r.repaired.version === 3 && r.repaired._failure.error === "LOGIN REQUIRED", "fallback: recipe repaired from the failure + fallback trace");
     const st = jobs.getJob("toll");
     assert(st.mode === "audit" && st.auditPasses === 0 && st.repairNeeded === false && st.recipeVersion === 3, "fallback: job back in audit with the repaired recipe");
@@ -479,7 +479,7 @@ function mockRun(judgeVerdicts) {
     const ops = s1.calls.filter((c) => !c.prompt.includes("strict verifier"));
     assert(asked.length === 1 && asked[0].kind === "step" && asked[0].title === "click Send on the draft to Bob", "step gate: approve called with the NEEDS APPROVAL line");
     assert(ops.length === 2 && ops[0].model === ops[1].model && ops[1].prompt.includes("approved: click Send on the draft to Bob; proceed"), "step gate: same rung rerun with the approval in the prompt");
-    assert(r.verdict.verdict === "pass" && r.stages.some((x) => x.stage === "ops:opus-5.5(approved)"), "step gate: rerun stage labelled (approved), then judged");
+    assert(r.verdict.verdict === "pass" && r.stages.some((x) => x.stage === "ops:opus-5.6(approved)"), "step gate: rerun stage labelled (approved), then judged");
 
     let s2 = scripted([needs], []);
     r = await runAgent("email Bob the draft", { runId: "appr0000007", approve: async () => "denied" }, s2.run, {});
@@ -513,7 +513,7 @@ function mockRun(judgeVerdicts) {
     assert(ops[0].baseEnv && !("AI_BRIDGE_TELEGRAM_TOKEN" in ops[0].baseEnv) && ops[0].baseEnv.PATH === process.env.PATH, "restricted: baseEnv is scrubbed (no token, PATH kept)");
     assert(ops[0].cwd === cwd && ops[0].env.AI_BRIDGE_OUTBOX === cwd, "restricted: cwd and AI_BRIDGE_OUTBOX point at the outbox");
     assert(ops[0].prompt.includes("NEEDS APPROVAL") && ops[0].prompt.includes("Do not use download"), "restricted: playbook addendum included");
-    assert(progress[0] === "ops:opus-5.5" && progress[1] === "judge:fable-5.1", "restricted: onProgress reports stages in order");
+    assert(progress[0] === "ops:opus-5.6" && progress[1] === "judge:fable-5.1", "restricted: onProgress reports stages in order");
     assert(r.record.source === "channel:telegram", "restricted: source recorded on the journal record");
 
     // codex opt-in

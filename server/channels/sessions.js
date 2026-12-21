@@ -14,7 +14,7 @@ const { atomicWrite, withLock } = require("../atomic");
 
 const SESSIONS_FILE = path.join(DIR, "channels-sessions.json");
 const SESSIONS_DIR = path.join(DIR, "sessions");
-const MODELS = { opus: "claude-opus-5-5", fable: "claude-fable-5-1", haiku: "claude-haiku-5-5" };
+const MODELS = { opus: "claude-opus-5-6", fable: "claude-fable-5-1", haiku: "claude-haiku-5-5" };
 const DEFAULT_MODEL_KEY = "fable";   // every session runs on Fable unless /new names another model
 const RESERVED = ["agent", "all", "none"];
 const MAX_PER_SENDER = 10;
