@@ -3,6 +3,8 @@
 > The opposite layout — Google Chrome in the container, the jobs on the host — is
 > [DOCKER-CHROME.md](DOCKER-CHROME.md).
 
+(audit 2026-12-22: the branches named in this paragraph were merged on 2026-11-25, PRs #10 and #12–#15, and are part of the branch `fix/intent-gate-expiry`. The paragraph is the status as written in November.)
+
 **Status:** draft on the `docker-isolated` branch, 2026-11-21, revised the same day
 after nine rounds of the Codex `gpt-6-astra` review (53 findings folded in; the
 base design approved in round six, the observability and tab-hygiene additions in

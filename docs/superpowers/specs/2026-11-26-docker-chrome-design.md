@@ -3,7 +3,7 @@
 **Status:** implemented on the `docker-chrome` branch, 2026-11-27 (image, provisioning,
 `bin/bridge-docker`, incognito windows, smoke job; guide: `docs/DOCKER-CHROME.md`); running
 in staging (port 8766) with the profile carried over from the spike. The one-time
-switch-over is not done — it is the operator's. Where the build differs from this text,
+switch-over is not done — it is the operator's. (audit 2026-12-22: history. The switch-over was done on 2026-11-28 and PR #18 is merged; a second relay for the Mac's own Chrome was set up on 2026-11-29 (PR #20, merged 2026-12-08); since 2026-12-10 the container runs on a second PC, not on this Mac. `docs/DOCKER-CHROME.md` is the current guide.) Where the build differs from this text,
 the guide and "Implementation notes" at the end are right. Design of 2026-11-26, decided
 with the operator after a two-step spike on this Mac (Colima, arm64). Companion to
 `2026-11-21-docker-isolated-access-design.md`, which is the *opposite* layout (agent in

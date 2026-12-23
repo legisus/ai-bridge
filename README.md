@@ -165,7 +165,7 @@ ladder: a cheap model attempts the task first, a strong model judges the evidenc
 and only on failure does a stronger model retry —
 
 ```
-ops: Opus 5.5       → judge (Fable 5.1) → pass? done
+ops: Opus 5.6       → judge (Fable 5.1) → pass? done
 ops: Fable 5.1      → judge (Fable 5.1) → pass? done
 ops: Codex Astra 6  → judge (Fable 5.1) → final verdict   (needs the `codex` CLI; skipped with an error otherwise)
 ```
