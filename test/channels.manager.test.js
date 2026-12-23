@@ -105,6 +105,24 @@ const { TOKEN, advanceClock, tick, until, fakeAdapter, fakeRunAgent, build } = r
     await m.stop();
   }
 
+  // ---- 3b) a run that ended in front of a payment: the person is told so, once, after the report
+  {
+    const a = fakeAdapter(); const ra = fakeRunAgent();
+    const { m } = build({ adapter: a, runAgent: ra });
+    await m.start();
+    await a.emit({ senderId: "42", chatId: "42", messageId: 1, eventId: "ps1", text: "get the page title" });
+    await tick();
+    ra.finish({ payStop: true, tabs: { opened: 1, closed: 0, retained: 0, kept: 1 } });
+    await tick(60);
+    assert(a.texts().filter((t) => /^PAYMENT NOT MADE: .*left open; that click is yours\.$/.test(t)).length === 1, "pay stop: the messenger says the payment was not made and the page is open");
+    await a.emit({ senderId: "42", chatId: "42", messageId: 2, eventId: "ps2", text: "get the page title" });
+    await tick();
+    ra.finish({});
+    await tick(60);
+    assert(ra.calls.length === 2 && a.texts().filter((t) => /PAYMENT NOT MADE/.test(t)).length === 1, "pay stop: an ordinary run gets no such line");
+    await m.stop();
+  }
+
   // ---- 4) intent gate with buttons: same actor approves; other actor forbidden; deny → declined
   {
     const a = fakeAdapter(); const ra = fakeRunAgent();

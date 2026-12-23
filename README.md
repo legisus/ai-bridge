@@ -208,9 +208,17 @@ Requirements & notes:
   money movement another way, even when the task says to pay and even after an
   approval. It prepares everything up to the final confirmation screen, leaves
   that tab open and reports "stopped before the final payment click"; you make
-  that click. The judge counts that stop as the task done. This is an
-  instruction to a model, not a technical lock: keep reading the report before
-  you trust a payment page.
+  that click. The judge counts that stop as the task done. Around the
+  instruction the supervisor does four things in code: a run that ends this way
+  keeps its tabs open instead of closing them (the relay must run this version
+  too; the report says `PAYMENT NOT MADE` and whether the page is still open);
+  a `NEEDS APPROVAL` line that asks to pay or move money is never offered for
+  approval, from the terminal or from a messenger; such a run is never learned
+  as a recipe; and when the judge sees that the agent made a payment click
+  itself, its feedback starts with `RULE BROKEN`, no further rung is tried (a
+  second try could pay twice) and that run is not learned either. The rule
+  itself is still an instruction to a model, not a technical lock: keep
+  reading the report before you trust a payment page.
 - Tag recurring jobs with `--job <name>` (e.g. from cron or a bot) so the journal
   can group them.
 

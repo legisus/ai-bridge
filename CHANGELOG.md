@@ -13,8 +13,9 @@
   are unchanged.
 - Side effects: hooks, `env`, deny rules and `CLAUDE.md` instructions that come from
   those settings files no longer reach these sessions. `AI_BRIDGE_INHERIT_SETTINGS=1`
-  in the agent's (or the channels daemon's) environment restores the previous argv
-  exactly.
+  in the agent's (or the channels daemon's) environment leaves the flag out again:
+  the settings files are loaded as before, for messenger runs too (the money rule
+  below stays either way).
 - Not covered: the Codex rung (`codex exec` reads its own configuration).
 - **The agent never moves money.** Because a "do not pay" rule in a person's own
   instruction files no longer reaches these sessions, the rule is now part of the
@@ -25,6 +26,17 @@
   after an approval. The agent prepares everything up to the final confirmation
   screen, leaves that tab open and reports "stopped before the final payment
   click"; the judge counts that stop as the task done. There is no switch for it.
+- Around that rule, in code: a run that ends in front of a payment keeps its tabs
+  open (`runEnd` may now carry `keepTabs: true`, which only ever turns keeping on;
+  an older relay ignores it and closes the tabs, and the report says so); an
+  approval line that asks to pay or move money (`isMoneyStep`) is never offered for
+  approval, in `runAgent` and in messenger session turns alike; a run that ended
+  this way, or in which the judge saw the agent make a payment click
+  (`RULE BROKEN` at the start of the feedback), is never learned as a recipe and
+  never repairs one, and after such a click no further rung is tried; the journal
+  record carries `payStop` / `ruleBroken`.
+- The playbook now names the `--debugger` flag: with the settings files gone, an
+  ops session has no other place to learn it from.
 
 ## Unreleased — Chrome in Docker (branch `docker-chrome`)
 

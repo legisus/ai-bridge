@@ -53,10 +53,13 @@ function createRunManager({ registry, sendCommand, accessState, log, patchJourna
     isLive(runId) { const run = runs.get(runId); return !!run && run.state === "live"; },
     noteOpened(runId) { const run = runs.get(runId); if (run) run.counts.opened++; },
 
-    end(runId, { reason = "runEnd" } = {}) {
+    end(runId, { reason = "runEnd", keepTabs = false } = {}) {
       const run = runs.get(runId);
       if (!run) return Promise.resolve(null);
       if (run.ending) return run.ending;
+      // The supervisor may ask at the end to keep the tabs: a run that stopped on a
+      // page the user has to finish. Only ever towards keeping, never the reverse.
+      if (keepTabs === true && !run.keepTabs) { run.keepTabs = true; log(`run ${runId} keeps its tabs (asked at run end)`); }
       run.state = "ending";
       run.ending = (async () => {
         const deadline = Date.now() + drainMs;

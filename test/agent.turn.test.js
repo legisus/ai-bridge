@@ -21,6 +21,8 @@ const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}
   const note = turnNote({ turn: 2, authorized: null, declined: ["send it", "pay it"] });
   assert(note.startsWith(OPS_PLAYBOOK) && /Additional rules for this run/.test(note) && /turn 2 of an ongoing conversation/.test(note) && /Authorized for this turn: nothing beyond the user's message\./.test(note) && /do not do unless approved again\): send it; pay it\./.test(note), "turnNote: playbook + addendum + envelope");
   assert(note.includes(PAY_RULE), "turnNote: the money rule is in every turn's system prompt");
+  assert(/A payment or any other movement of money is never authorized: not by the user's message, not by the "Authorized for this turn" line, not by an approval\./.test(note), "turnNote: says in the turn's own rules that a payment is never authorized");
+  assert(/This never covers a payment or another movement of money/.test(note), "turnNote: the messenger addendum takes payments out of the approval path");
   assert(turnNote({ turn: 4, authorized: "pay the invoice", declined: [] }).includes(PAY_RULE), "turnNote: an authorized payment line does not remove the money rule");
   const note2 = turnNote({ turn: 3, authorized: "send it", declined: [] });
   assert(/Authorized for this turn: send it\./.test(note2) && /approved again\): none\./.test(note2) && /NEEDS APPROVAL: <what>/.test(note2), "turnNote: authorized line, empty declined list, marker instruction");

@@ -232,7 +232,7 @@ wss.on("connection", (sock, req) => {
       const runId = safeRunId(msg.runId);
       const reply = (obj) => { if (sock.readyState === 1) sock.send(JSON.stringify({ type: "runEnd", runId: msg.runId, ...obj })); };
       if (!runId || !runs.get(runId)) return reply({ ok: false, error: "unknown run" });
-      runs.end(runId, { reason: "runEnd" }).then((tabs) => reply({ ok: true, tabs }));
+      runs.end(runId, { reason: "runEnd", keepTabs: msg.keepTabs === true }).then((tabs) => reply({ ok: true, tabs }));
       return;
     }
 

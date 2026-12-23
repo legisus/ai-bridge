@@ -209,10 +209,22 @@ pairing.save({ pending: [], approved: [
     rt.finish({ text: "NEEDS APPROVAL: send 4" }); await tick(80);
     assert(last() === '⏹ [turo] stopped: "send 4" was not approved within the limit' && lastRec().verdict === "declined" && rt.calls.length === beforeD + 4 && !a.sent.filter((x) => x.type === "buttons").pop().text.includes("send 4"), "approval: fourth round stops the turn without asking or continuing");
 
+    // ---- D2) a payment is never offered for approval: the turn ends with the model's stop
+    advanceClock(61000);
+    const buttonsD2 = a.sent.filter((x) => x.type === "buttons").length;
+    await say("pay the invoice"); await tick(); await tap("approve");   // the intent gate still asks: the message is a write
+    const callsD2 = rt.calls.length;
+    rt.finish({ text: "The review page shows $50.\nNEEDS APPROVAL: click Pay $50" }); await tick(80);
+    assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD2 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click Pay/.test(x.text)), "money step: no Approve button for the pay click");
+    assert(rt.calls.length === callsD2 && lastRec().verdict === "reply" && lastRec().stages.length === 1 && /The final click is yours\.$/.test(last()) && /NEEDS APPROVAL: click Pay \$50/.test(last()), "money step: the turn ends as a reply, with no continuation, and says whose click it is");
+    await say("what next"); await tick();
+    assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt) && !/approved again\): [^\n]*click Pay/.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "money step: nothing about the payment is carried as authorized or declined into the next turn");
+    rt.finish({ text: "ok" }); await tick(80);
+
     // ---- E) pause during approval: no continuation, stays paused
     advanceClock(61000);
-    await say("pay the invoice"); await tick(); await tap("approve");
-    rt.finish({ text: "NEEDS APPROVAL: pay it" }); await tick();
+    await say("file the form"); await tick(); await tap("approve");
+    rt.finish({ text: "NEEDS APPROVAL: submit it" }); await tick();
     const beforeE = rt.calls.length;
     await say("/pause turo"); await tick(80);
     assert(lastRec().verdict === "cancelled" && a.texts().some((t) => t === "⏹ [turo] cancelled") && sessions.get(owner42, { id }).state === "paused" && rt.calls.length === beforeE && state.queue().length === 0, "pause during approval: no continuation, stays paused");

@@ -52,7 +52,7 @@ function isInstructionPath(p) {
 
 const PLAYBOOK_ADDENDUM = `Additional rules for this run (it was requested from a messenger):
 - You are limited to browser commands; administrative bridge subcommands are unavailable.
-- before any irreversible action the task did not already name, stop and end your report with "NEEDS APPROVAL: <one line>" describing exactly what you are about to do; you will be re-run with an answer.
+- before any irreversible action the task did not already name, stop and end your report with "NEEDS APPROVAL: <one line>" describing exactly what you are about to do; you will be re-run with an answer. This never covers a payment or another movement of money: that is not approvable (NEVER MOVE MONEY above); stop before the final click and report it.
 - to deliver a file, fetch it in the page with eval returning {base64} and --out <name>, or use pdf --out / screenshot --out; files in the current directory are sent to the user. Do not use download.`;
 
 module.exports = { BROWSER_COMMANDS, KEEP_AUTH, INSTRUCTION_FILES, allowedTools, cleanEnv, isInstructionPath, PLAYBOOK_ADDENDUM };

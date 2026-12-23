@@ -196,7 +196,10 @@ has no buttons, a `/approve <id> yes` reply — before anything irreversible hap
    in audit and economy mode alike.
 3. **Stop-before-send.** The agent is told to stop before any irreversible action
    the task did not already name and report `NEEDS APPROVAL: <what>`; you are
-   asked, and on approval the same step is retried with the answer.
+   asked, and on approval the same step is retried with the answer. A step
+   that pays or moves money is the exception: it is never offered for
+   approval. The agent stops before the final click and says so, and that
+   click stays yours (the agent's "never move money" rule, see the README).
 
 Only the person who started the task can approve it. Approvals are single use
 and expire after 10 minutes; declined, expired, cancelled and daemon restarts
@@ -250,7 +253,9 @@ type in the terminal:
 - Model runs **load none of your Claude Code settings files**
   (`--setting-sources ""`): no allow rule from your own `settings.json` is added
   to the browser commands above. `AI_BRIDGE_INHERIT_SETTINGS=1` in the daemon's
-  environment turns this off (README, "Agent mode"); the Codex rung, when you
+  environment turns this off (README, "Agent mode"), and the allow rules of your
+  settings files then apply to messenger runs as well: leave it unset unless
+  these sessions cannot work without your settings. The Codex rung, when you
   re-enable it, reads its own configuration either way.
 - Channel runs **never learn or repair recipes**; recipes stay something you grow
   from the terminal. They may run existing recipes.

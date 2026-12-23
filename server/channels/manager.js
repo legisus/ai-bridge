@@ -963,6 +963,12 @@ class Manager {
           for (;;) {
             const what = agent.lastNeedsApprovalLine(text);
             if (!what) { verdict = "reply"; break; }
+            if (agent.isMoneyStep(what)) {
+              // A payment is never offered for approval: an Approve tap would put it
+              // next to the money rule as "authorized". The stop is the answer.
+              text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours.`;
+              verdict = "reply"; break;
+            }
             lastWhat = what;
             if (rounds >= 3) { declinedNow.push(what); verdict = "declined"; feedback = `not approved within the limit: ${what}`; break; }
             rounds++;
@@ -1062,6 +1068,8 @@ class Manager {
     if (expired !== null) await this.send(adapter, item.chatId, `⏳ no answer in ${this.ttlText()} — not done: ${expired}`);
     else await this.send(adapter, item.chatId, `${icon} ${v.verdict}${v.feedback ? " — " + v.feedback : ""}`);
     if (report && report.evidence) await this.send(adapter, item.chatId, report.evidence);
+    if (report && report.payStop) await this.send(adapter, item.chatId, agent.payStopNote(true, report.tabs));
+    if (report && report.ruleBroken && !/^\s*RULE BROKEN/i.test(String(v.feedback || ""))) await this.send(adapter, item.chatId, `${agent.RULE_BROKEN_MARK}: check the account before anything is tried again.`);
     if (v.verdict === "fail") await this.send(adapter, item.chatId, "reply /retry to run again");
     if (!dir) return;
     const { files, skipped } = outbox.collect(dir, { maxFileBytes: Math.min(45e6, adapter.capabilities.maxFileBytes || 45e6) });
