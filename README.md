@@ -186,6 +186,69 @@ Requirements & notes:
 - Default timeout is 10 minutes per stage (`--timeout` is in ms).
 - The ops sessions are confined to bridge CLI calls (`--allowedTools`), and a
   recursion guard stops them from invoking `bridge agent` themselves.
+- **Settings isolation.** Every Claude session the agent starts (ops, judge,
+  classifier, recipe proposal, messenger turns) runs with `--setting-sources ""`,
+  so Claude Code loads none of your user, project or local settings files for
+  it. Without this a headless session adds the permission allow rules from those
+  files to the agent's own list: an ops session meant to run only the bridge
+  command could also run any shell command you once allowed for your own
+  interactive work, and the ops model reads web pages that may try to talk it
+  into one. What goes with the files: their hooks, `env`, deny rules and the
+  `CLAUDE.md` instructions loaded through them, so put what the agent must know
+  into the task text. Managed (policy) settings still apply, and a login made
+  with `claude` or an API key in the environment keeps working. If these
+  sessions depend on your settings (an `apiKeyHelper`, a proxy or provider set
+  through `env`, a hook), set `AI_BRIDGE_INHERIT_SETTINGS=1` in the environment
+  of `bridge agent` / `bridge channels start` to get the old behaviour back.
+  It needs a Claude Code that knows `--setting-sources`. The Codex rung is not
+  covered: `codex exec` reads its own configuration.
+- **The agent never moves money.** Its playbook tells every model, on every rung
+  and in every messenger turn, never to click a final Pay / Submit Payment /
+  Place Order / Confirm Purchase / Send Money / Transfer button or to trigger a
+  money movement another way, even when the task says to pay and even after an
+  approval. It prepares everything up to the final confirmation screen, leaves
+  that tab open and reports "stopped before the final payment click"; you make
+  that click. The judge counts that stop as the task done. Around the
+  instruction the supervisor does this in code:
+  - A run whose report says it stopped before a payment keeps its tabs open
+    instead of closing them (the relay must run this version too). The report
+    says `PAYMENT NOT MADE` and what is known about the page: left open,
+    closed, or not known.
+  - Approval of a step, in a messenger run or conversation: a line that reads
+    like a payment or names money ("click Pay", "place the order", "send $200
+    to Bob", an amount with a common currency sign or code, a booking, an
+    order, a transfer) is not offered, and
+    neither is any other step of a report that says it stands before a
+    payment. A run treats such a line as a stop before a payment. A
+    conversation remembers it: no step is offered in it afterwards, the reply
+    says so, and `/sessions` shows it; other work goes on in a new
+    conversation. This is a word filter: English only, wide on purpose (an
+    e-mail with a price in it is refused too; the list of words only ever
+    grows), and it cannot know neutral wording such as "click Continue". So
+    every step approval that is given tells the model that it does not cover
+    a payment. (From the terminal nobody is asked: a `NEEDS APPROVAL` line
+    goes to the judge with the rest of the report.)
+  - A job whose runs met a payment (a stop before one, or a click the judge
+    marked), and a task with the same text under any name, is never turned
+    into a recipe and never repairs one: not after three passes, not after a
+    fallback, not by `bridge recipe propose`. The whole journal is read for
+    this. The report says `Not learned as a recipe` when that is the reason,
+    and `bridge journal` does not star such a task, however old the stop is.
+    The text is compared as learning compares it: by its first 160
+    characters, with numbers, case and spacing put aside. Two long tasks with
+    one beginning count as one
+    task, and there is no command that clears this for a task.
+  - When the judge sees that the agent made a payment click itself, its reply
+    carries `RULE BROKEN:`. No model rung follows (a second try could pay
+    twice). A recipe whose replay got the mark is not counted as passed, and
+    that version of it is not replayed again (the run says so and goes to a
+    model). A corrected recipe that is imported gets the next version number
+    and is replayed.
+
+  Recipes replayed without a model are not read for the stop words; they are
+  assertions over recorded steps. The rule itself is still an instruction to a
+  model, not a technical lock: keep reading the report before you trust a
+  payment page.
 - Tag recurring jobs with `--job <name>` (e.g. from cron or a bot) so the journal
   can group them.
 

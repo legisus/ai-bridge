@@ -106,6 +106,28 @@ const readReg = (relay) => JSON.parse(fs.readFileSync(path.join(relay.home, "tab
     assert(ack.ok === true && ack.tabs.opened === 1 && ack.tabs.kept === 1 && ack.tabs.closed === 0 && ext.received.filter((m) => m.cmd === "closeTabs").length === closeCount, "runEnd with keepTabs: no closeTabs, counts in the ack");
     assert(readReg(relay).tabs.some((r) => r.runId === "runK00000001" && r.status === "live"), "kept tab stays live in the registry");
 
+    // keep asked at the END of a run that did not start with it (the real lease client):
+    // a run that stopped on a page the user has to finish. Nothing is closed.
+    const { openLease } = require("../server/lease.js");
+    const leaseF = await openLease({ port: relay.port, token: relay.token, runId: "runF00000001", client: "bridge agent" });
+    await cli(relay, ["newTab", '{"url":"https://f.example/"}', "--timeout", "3000"], runEnv("runF00000001"));
+    closeCount = ext.received.filter((m) => m.cmd === "closeTabs").length;
+    const tabsF = await leaseF.end({ keepTabs: true });
+    assert(tabsF && tabsF.opened === 1 && tabsF.kept === 1 && tabsF.closed === 0 && ext.received.filter((m) => m.cmd === "closeTabs").length === closeCount, "runEnd asking to keep: no closeTabs, the tab is counted as kept");
+    assert(readReg(relay).tabs.some((r) => r.runId === "runF00000001" && r.status === "live"), "runEnd asking to keep: the tab stays live in the registry");
+    assert(/run runF00000001 keeps its tabs \(asked at run end\)/.test(fs.readFileSync(relay.logFile, "utf8")), "runEnd asking to keep: logged");
+    // the same client without the request: closed as before
+    const leaseE = await openLease({ port: relay.port, token: relay.token, runId: "runE00000001", client: "bridge agent" });
+    await cli(relay, ["newTab", '{"url":"https://e.example/"}', "--timeout", "3000"], runEnv("runE00000001"));
+    const tabsE = await leaseE.end();
+    assert(tabsE && tabsE.closed === 1 && tabsE.kept === 0 && !readReg(relay).tabs.some((r) => r.runId === "runE00000001"), "runEnd without the request: the run's tab is closed as before");
+    // over the wire only the value true keeps: a truthy "yes" closes as before
+    const leaseG = await leaseSocket(relay, { runId: "runG00000001" });
+    await cli(relay, ["newTab", '{"url":"https://g.example/"}', "--timeout", "3000"], runEnv("runG00000001"));
+    const ackG = await leaseG.end({ keepTabs: "yes" });
+    assert(ackG.ok === true && ackG.tabs.closed === 1 && ackG.tabs.kept === 0 && !readReg(relay).tabs.some((r) => r.runId === "runG00000001"), "runEnd with keepTabs \"yes\": not the value true, the tab is closed");
+    closeCount = ext.received.filter((m) => m.cmd === "closeTabs").length;   // the checks below count from here
+
     // run ended while revoked → retained, no closeTabs
     lease = await leaseSocket(relay, { runId: "runR00000001" });
     await cli(relay, ["newTab", '{"url":"https://r.example/"}', "--timeout", "3000"], runEnv("runR00000001"));

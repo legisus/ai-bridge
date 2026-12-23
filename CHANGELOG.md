@@ -1,5 +1,62 @@
 # Changelog
 
+## Unreleased — agent settings isolation
+
+- **The agent's Claude sessions take their permissions from the agent's argument
+  list only.** `claude -p` loads the user, project and local settings files like an
+  interactive session and adds their permission allow rules to `--allowedTools`, so
+  an ops session meant to run only the bridge command could also run shell commands
+  the person had allowed for their own interactive work. Every session the agent
+  starts (ops, judge, classifier, recipe proposal, messenger turns) now gets
+  `--setting-sources ""`. One function builds the argv (`claudeArgs` in
+  `server/agent.js`); the allowed list, the disallowed list and the recursion guard
+  are unchanged.
+- Side effects: hooks, `env`, deny rules and `CLAUDE.md` instructions that come from
+  those settings files no longer reach these sessions. `AI_BRIDGE_INHERIT_SETTINGS=1`
+  in the agent's (or the channels daemon's) environment leaves the flag out again:
+  the settings files are loaded as before, for messenger runs too (the money rule
+  below stays either way).
+- Not covered: the Codex rung (`codex exec` reads its own configuration).
+- **The agent never moves money.** Because a "do not pay" rule in a person's own
+  instruction files no longer reaches these sessions, the rule is now part of the
+  agent's playbook (`PAY_RULE` in `server/agent.js`), so every rung, the re-run
+  after an approval and every messenger turn carries it: never click a final Pay /
+  Submit Payment / Place Order / Confirm Purchase / Send Money / Transfer button or
+  trigger a money movement another way, even when the task says to pay and even
+  after an approval. The agent prepares everything up to the final confirmation
+  screen, leaves that tab open and reports "stopped before the final payment
+  click"; the judge counts that stop as the task done. There is no switch for it.
+- Around that rule, in code:
+  - a run whose report says it stopped before a payment keeps its tabs open
+    (`runEnd` may now carry `keepTabs: true`, which only ever turns keeping on; an
+    older relay ignores it and closes the tabs). The report says `PAYMENT NOT MADE`
+    and what is known about the page;
+  - step approvals: a line that reads like a payment or names money (`isMoneyStep`,
+    a word filter that only ever grows: an amount, a booking, an order, a transfer)
+    is not offered, in `runAgent` and in messenger session turns alike, and neither
+    is any step of a report that holds the stop. A session remembers a refused step
+    and a stop (`payStop` on its row), offers no step afterwards, says so in the
+    reply and shows it in `/sessions`. Every step approval that is given carries
+    `APPROVAL_LIMIT`: it does not cover a payment;
+  - a job whose journal holds a payment stop or a marked payment click (`payStop` /
+    `ruleBroken` on the record), and a task with the same text under any name, is
+    never learned as a recipe and never repairs one (`journal.paymentMet`, read by
+    `autoLearn`, the repair after a fallback and `bridge recipe propose`, over the
+    whole journal; the text is compared as learning compares it, by its first 160
+    characters, numbers aside, and the signature counts too). The run's result and
+    record say `noLearn: "payment"`, and `bridge journal` does not star such a task,
+    whatever `--days` it is asked for;
+  - the judge marks a payment click the agent made itself (`RULE BROKEN:` in
+    capitals anywhere in its reply; only a lower-case "no", "none", "n/a", "false",
+    "nothing" or "not broken" right after it, alone or followed by punctuation, is
+    not the mark, and what stands after that punctuation is not read; "RULE BROKEN:
+    No" with a capital is the mark). No model
+    rung follows. A recipe whose replay got the mark is not counted as passed, is
+    flagged, and that version is not replayed again (`recipeVersion` on the record;
+    a recipe without a version number counts as one version). The run says so.
+- The playbook now names the `--debugger` flag: with the settings files gone, an
+  ops session has no other place to learn it from.
+
 ## Unreleased — Chrome in Docker (branch `docker-chrome`)
 
 The opposite of the 0.1.11 Docker layout: the **browser** lives in the container, the

@@ -196,7 +196,18 @@ has no buttons, a `/approve <id> yes` reply — before anything irreversible hap
    in audit and economy mode alike.
 3. **Stop-before-send.** The agent is told to stop before any irreversible action
    the task did not already name and report `NEEDS APPROVAL: <what>`; you are
-   asked, and on approval the same step is retried with the answer.
+   asked, and on approval the same step is retried with the answer. A step
+   that reads like paying or moving money, or that names money at all (an
+   amount, a booking, an order), is the exception: it is not offered for
+   approval. This is a word filter, wide on purpose: an e-mail with a price in
+   it is refused too, and every step approval also tells the agent that it
+   does not cover a payment. The agent stops before the final click and says
+   so, and that click stays yours (the agent's "never move money" rule, see
+   the README). Once a conversation has met such a step, or has stopped before
+   a payment, no step is offered for approval in it any more: the reply says
+   so, and `/sessions` shows `no approvals: payment stop`. Start a new
+   conversation for other work (`/new <name>`; in a bound chat `/stop`, then a
+   new message).
 
 Only the person who started the task can approve it. Approvals are single use
 and expire after 10 minutes; declined, expired, cancelled and daemon restarts
@@ -247,6 +258,13 @@ type in the terminal:
   next turn, or read your files through the bridge.
 - Model runs may call **no built-in tool other than Bash** (no Read, Write,
   Glob, WebFetch…), whatever your `settings.json` allows elsewhere.
+- Model runs **load none of your Claude Code settings files**
+  (`--setting-sources ""`): no allow rule from your own `settings.json` is added
+  to the browser commands above. `AI_BRIDGE_INHERIT_SETTINGS=1` in the daemon's
+  environment turns this off (README, "Agent mode"), and the allow rules of your
+  settings files then apply to messenger runs as well: leave it unset unless
+  these sessions cannot work without your settings. The Codex rung, when you
+  re-enable it, reads its own configuration either way.
 - Channel runs **never learn or repair recipes**; recipes stay something you grow
   from the terminal. They may run existing recipes.
 

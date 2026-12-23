@@ -22,7 +22,9 @@ function openLease({ port = Number(process.env.BRIDGE_PORT || 8765), token, runI
     const timer = setTimeout(() => fail(new Error("run registration timed out (old relay?)")), Math.min(timeoutMs, 3000));
     let ended = null;
     const lease = {
-      end() {
+      // keepTabs: ask the relay to leave this run's tabs open after all (an older
+      // relay ignores the field and closes them; the returned counters show which).
+      end({ keepTabs = false } = {}) {
         if (ended) return ended;
         ended = new Promise((res) => {
           if (ws.readyState !== WebSocket.OPEN) return res(null);
@@ -34,7 +36,7 @@ function openLease({ port = Number(process.env.BRIDGE_PORT || 8765), token, runI
             try { ws.close(); } catch {}
             res(m.ok && m.tabs ? m.tabs : null);
           });
-          ws.send(JSON.stringify({ type: "runEnd", runId }));
+          ws.send(JSON.stringify({ type: "runEnd", runId, ...(keepTabs ? { keepTabs: true } : {}) }));
         });
         return ended;
       },

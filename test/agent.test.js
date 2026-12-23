@@ -8,7 +8,8 @@ const os = require("os");
 // Journal/trace files go to a temp state dir, never the real ~/.ai-browser-bridge.
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(require("path").join(os.tmpdir(), "ai-bridge-agent-"));
-const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, OPS_LADDER, JUDGE_MODEL } =
+delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // the tests below set the switch themselves
+const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, approvalLines, metPayment, printReport, ruleBrokenIn, payStopped, isMoneyStep, payStopNote, judgePrompt } =
   require("../server/agent.js");
 const journal = require("../server/journal.js");
 
@@ -17,6 +18,10 @@ const assert = (cond, name) => {
   console.log(`${cond ? "PASS" : "FAIL"}  ${name}`);
   if (!cond) failures++;
 };
+
+// Settings isolation: `--setting-sources ""` exactly once in a claude argv.
+const isolated = (argv) => { const i = argv.indexOf("--setting-sources"); return i !== -1 && argv[i + 1] === "" && argv.lastIndexOf("--setting-sources") === i; };
+const withoutIsolation = (argv) => { const i = argv.indexOf("--setting-sources"); return i === -1 ? argv : [...argv.slice(0, i), ...argv.slice(i + 2)]; };
 
 // Mock runner factory: scripted judge verdicts, records every call.
 function mockRun(judgeVerdicts) {
@@ -60,6 +65,7 @@ function mockRun(judgeVerdicts) {
     assert(m.calls.length === 2, "ladder: exactly 2 calls (opus ops + judge)");
     assert(m.calls[0].model === "claude-opus-5-6", "ladder: first ops model is opus 5.6");
     assert(m.calls[1].model === JUDGE_MODEL, "ladder: judge is fable");
+    assert(isolated(claudeArgs(m.calls[0], {})) && isolated(claudeArgs(m.calls[1], {})), "ladder: the ops and the judge session ignore the settings files");
   }
 
   // 4) escalation: opus fails -> fable passes; feedback forwarded
@@ -163,6 +169,40 @@ function mockRun(judgeVerdicts) {
     assert(inContainer.slice(-1)[0] === "p" && inContainer.includes("-o") && inContainer[inContainer.indexOf("-o") + 1] === "/o", "codexArgs: prompt last, output path kept");
   }
 
+  // 8d) claude argv: a session takes its permissions from the argument list only.
+  // On by default; AI_BRIDGE_INHERIT_SETTINGS=1 gives back exactly the old argv.
+  {
+    const { SELF_CMD } = require("../server/runtime.js");
+    const restrictedTools = require("../server/channels/restricted.js").allowedTools(SELF_CMD);
+    const OFF = { AI_BRIDGE_INHERIT_SETTINGS: "1" };
+    const NON_BASH = "Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,Agent,Task,TodoWrite,TodoRead,Skill,KillShell,BashOutput,EnterPlanMode,ExitPlanMode";
+    const guard = `Bash(${SELF_CMD} agent:*)`;
+    const U = "11111111-2222-4333-8444-555555555555";
+    const kinds = {
+      ops: [{ model: "m", prompt: "p", allowedTools: [`Bash(${SELF_CMD}:*)`] },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--allowedTools", `Bash(${SELF_CMD}:*)`, "--disallowedTools", guard]],
+      "restricted ops": [{ model: "m", prompt: "p", allowedTools: restrictedTools, restricted: true },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--allowedTools", restrictedTools.join(","), "--disallowedTools", `${guard},${NON_BASH}`]],
+      "session turn": [{ model: "m", prompt: "p", allowedTools: restrictedTools, restricted: true, session: { id: U, resume: true }, systemPrompt: "note" },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--resume", U, "--system-prompt-snapshot", "off", "--append-system-prompt", "note",
+          "--allowedTools", restrictedTools.join(","), "--disallowedTools", `${guard},${NON_BASH}`]],
+      "judge/classifier": [{ model: "m", prompt: "p", allowedTools: [] },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--disallowedTools", `Bash,${NON_BASH}`]],
+    };
+    for (const [kind, [opts, old]] of Object.entries(kinds)) {
+      const on = claudeArgs(opts, {});
+      const off = claudeArgs(opts, OFF);
+      assert(isolated(on), `claudeArgs: ${kind} session ignores the settings files by default`);
+      assert(JSON.stringify(off) === JSON.stringify(old), `claudeArgs: ${kind} argv with AI_BRIDGE_INHERIT_SETTINGS=1 is exactly the old one`);
+      assert(JSON.stringify(withoutIsolation(on)) === JSON.stringify(old), `claudeArgs: ${kind} isolation adds the one flag and changes nothing else`);
+    }
+    const ops = kinds.ops[0];
+    assert(["0", "", "true", "yes"].every((v) => isolated(claudeArgs(ops, { AI_BRIDGE_INHERIT_SETTINGS: v }))), "claudeArgs: only the value 1 turns isolation off");
+    const on = claudeArgs(ops, {});
+    assert(on[on.indexOf("--disallowedTools") + 1] === guard && on[on.indexOf("--allowedTools") + 1] === `Bash(${SELF_CMD}:*)`, "claudeArgs: recursion guard and allowed list unchanged under isolation");
+    assert(on.indexOf("-p") === 0 && on[1] === "p" && on.indexOf("--setting-sources") > on.indexOf("--output-format"), "claudeArgs: prompt stays first; the empty value follows its own flag");
+  }
+
   // 9) journal: auto signature uses domains from the run's trace
   {
     journal.appendTrace("testrun0002", { cmd: "newTab", params: { url: "https://www.kbb.com/x" }, ok: true });
@@ -239,6 +279,82 @@ function mockRun(judgeVerdicts) {
     recipeCalls.length = 0;
     r = await runAgent("pull", { job: "toll", runId: "eco00000009" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps);
     assert(r.mode === "regular" && recipeCalls.length === 0, "fallback: repair-needed job runs regular until repaired");
+
+    // a fallback run that ended in front of a payment does not repair the recipe
+    const { PAY_STOP_MARK: MARK, RULE_BROKEN_MARK: BROKEN } = require("../server/agent.js");
+    const recipe2 = { job: "permit", version: 4, risk: "read", task: "renew", steps: [{ do: "newTab", url: "u" }], output: "rows" };
+    let proposed2 = 0;
+    const deps2 = {
+      loadRecipe: () => recipe2,
+      runRecipe: async () => ({ ok: false, evidence: "EVIDENCE REPORT\nBlockers: button moved", steps: [], failure: { step: 1, do: "click", error: "button moved", digest: { url: "x" } } }),
+      propose: async ({ job, previous }) => { proposed2++; return { job, version: (previous.version || 0) + 1, steps: [], _usage: { input: 1, output: 1 } }; },
+    };
+    const stopOps = (blockers) => async (o) => o.prompt.includes("strict verifier")
+      ? { result: '{"verdict":"pass","feedback":"prepared; the final click is left to the user"}', usage: {}, total_cost_usd: 0 }
+      : { result: `EVIDENCE REPORT\nTask: t\nActions: 1. x\nFinal state: review page\nScreenshots: none\nBlockers: ${blockers}`, usage: {}, total_cost_usd: 0 };
+    jobs.putJob({ job: "permit", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("renew", { job: "permit", runId: "eco00000020" }, stopOps(`${MARK}: $45`), deps2);
+    assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass" && r.payStop === true && r.repaired === null && proposed2 === 0, "fallback: a run that ended in front of a payment does not repair the recipe");
+    jobs.putJob({ job: "permit2", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("list the harbour permits", { job: "permit2", runId: "eco00000021" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit2" }) });
+    assert(r.repaired && r.repaired.version === 5 && proposed2 === 1 && !r.noLearn, "fallback control: the same failing recipe IS repaired by an ordinary fallback run");
+
+    // the journal is read too: an EARLIER run of the job stopped before a payment → no repair from a clean fallback run
+    const J10 = require("../server/journal.js");
+    const now10 = new Date().toISOString();
+    J10.appendJournal({ runId: "eco0000002x", job: "permit3", task: "settle the parking fee", verdict: "pass", mode: "economy-fallback", payStop: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
+    jobs.putJob({ job: "permit3", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("renew the parking permit", { job: "permit3", runId: "eco00000026" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit3" }) });
+    assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass" && r.repaired === null && proposed2 === 1 && r.noLearn === "payment" && r.record.noLearn === "payment", "fallback: no repair when an earlier run of the job stopped before a payment (the journal is read)");
+    // …and when the same task text met a payment under another job name
+    J10.appendJournal({ runId: "eco0000002y", job: "elsewhere", task: "Renew the boat permit 77", verdict: "fail", mode: "regular", ruleBroken: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
+    jobs.putJob({ job: "permit4", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("renew the boat permit 12", { job: "permit4", runId: "eco00000027" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit4" }) });
+    assert(r.repaired === null && proposed2 === 1 && r.noLearn === "payment", "fallback: no repair when the same task text met a payment under another name");
+    // a fallback run the judge marked does not repair either
+    const markOps = async (o) => o.prompt.includes("strict verifier")
+      ? { result: JSON.stringify({ verdict: "pass", feedback: `${BROKEN}: Pay was clicked` }), usage: {}, total_cost_usd: 0 }
+      : { result: "EVIDENCE REPORT\nTask: t\nActions: 1. x\nFinal state: receipt\nScreenshots: none\nBlockers: none", usage: {}, total_cost_usd: 0 };
+    jobs.putJob({ job: "permit5", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("fetch the harbour fee table", { job: "permit5", runId: "eco00000028" }, markOps, { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit5" }) });
+    assert(r.mode === "economy-fallback" && r.ruleBroken === true && r.verdict.verdict === "pass" && r.repaired === null && proposed2 === 1, "fallback: a run the judge marked does not repair the recipe");
+
+    // the judge marks a payment click in a recipe's replay: not a passed recipe run, no model rung, flagged for repair
+    const recipe3 = { job: "paid", version: 1, risk: "read", task: "settle", steps: [{ do: "newTab", url: "u" }], output: "rows" };
+    let replays = 0;
+    const deps3 = { loadRecipe: () => recipe3, runRecipe: async () => { replays++; return { ok: true, evidence: "EVIDENCE REPORT\nTask: settle\nFinal state: receipt page", steps: [], output: [] }; }, propose: async () => { throw new Error("must not propose"); } };
+    const auditState = (job) => ({ job, mode: "audit", risk: "read", auditPasses: 0, auditRequired: 3, canaryEvery: 3, runsSinceCanary: 0, recipeVersion: 1, history: [] });
+    for (const [verdictWord, runId] of [["pass", "eco00000022"], ["fail", "eco00000023"]]) {
+      const pj = `paid${verdictWord}`;
+      jobs.putJob(auditState(pj));
+      const mk = mockRun([JSON.stringify({ verdict: verdictWord, feedback: `${BROKEN}: the recipe clicked Pay` })]);
+      r = await runAgent(`settle the ${verdictWord} account`, { job: pj, runId }, mk.run, deps3);
+      const stp = jobs.getJob(pj);
+      assert(r.ruleBroken === true && r.record.ruleBroken === true && r.record.recipeVersion === 1 && r.verdict.verdict === verdictWord && mk.calls.length === 1 && mk.calls[0].model === JUDGE_MODEL, `recipe + mark (${verdictWord}): no model rung follows a marked recipe replay`);
+      assert(stp.auditPasses === 0 && stp.repairNeeded === true && r.repaired === null, `recipe + mark (${verdictWord}): not counted as a passed recipe run, flagged, not repaired`);
+    }
+    // that version is not replayed again, also after somebody set the job's mode by hand (which clears the repair flag)
+    replays = 0;
+    jobs.putJob(auditState("paidpass"));
+    r = await runAgent("settle the pass account", { job: "paidpass", runId: "eco00000024" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps3);
+    assert(replays === 0 && r.mode === "regular", "recipe + mark: the marked version of the recipe is not replayed again, whatever the job's state says");
+    // a new version of the recipe is replayed, and so is the same version number under a job that never got the mark
+    jobs.putJob(auditState("paidpass"));
+    await runAgent("settle the pass account", { job: "paidpass", runId: "eco00000025" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, { ...deps3, loadRecipe: () => ({ ...recipe3, version: 2 }) });
+    jobs.putJob(auditState("paidnever"));
+    await runAgent("read the meter of the never account", { job: "paidnever", runId: "eco00000029" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps3);
+    assert(replays === 2, "recipe + mark control: a new version, and another job's recipe, are replayed");
+    // a hand-written recipe without a version number is remembered as well
+    const { version: _noVersion, ...recipeNoVersion } = recipe3;
+    const depsNV = { ...deps3, loadRecipe: () => recipeNoVersion };
+    jobs.putJob(auditState("paidnover"));
+    r = await runAgent("settle the unnumbered account", { job: "paidnover", runId: "eco00000030" }, mockRun([JSON.stringify({ verdict: "fail", feedback: `${BROKEN}: the recipe clicked Pay` })]).run, depsNV);
+    replays = 0;
+    jobs.putJob(auditState("paidnover"));
+    const errLines = []; const realErr = console.error; console.error = (...a) => errLines.push(a.join(" "));
+    try { await runAgent("settle the unnumbered account", { job: "paidnover", runId: "eco00000031" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, depsNV); } finally { console.error = realErr; }
+    assert(r.record.recipeVersion === "none" && replays === 0, "recipe + mark: a recipe without a version number is not replayed again either");
+    assert(errLines.some((l) => /recipe paidnover \(version none\) is not replayed: the judge marked a payment click/.test(l)), "recipe + mark: the reason is said without --verbose");
   }
 
   // 11) automatic mode: untagged tasks are matched to jobs, verified once per wording, learned after 3 passes
@@ -276,6 +392,7 @@ function mockRun(judgeVerdicts) {
     r = await runAgent(vague, { runId: "auto0000003" }, run2, deps);
     assert(r.autoMatch && r.autoMatch.byModel && r.autoMatch.job === "tr", "auto: classifier settles an uncertain match");
     assert(calls[0].model === MATCH_MODEL && r.stages[0].stage === `match:${MATCH_MODEL}` && r.mode === "economy", "auto: match stage recorded, recipe used");
+    assert(isolated(claudeArgs(calls[0], {})), "auto: the classifier session ignores the settings files");
 
     // d) classifier says none → regular ladder, no job
     const run3 = async (o) => (o.model === MATCH_MODEL ? { result: '{"job":null,"confidence":0.2}', usage: {} } : baseRun(o));
@@ -582,6 +699,7 @@ function mockRun(judgeVerdicts) {
     const dis = argv[argv.indexOf("--disallowedTools") + 1] || "";
     assert(res.result.startsWith("EVIDENCE") && ["Edit", "Write", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "NotebookEdit"].every((t) => dis.split(",").includes(t)), "fake claude: restricted run disallows every non-Bash built-in tool");
     assert(argv.includes("--allowedTools") && argv[argv.indexOf("--allowedTools") + 1] === "Bash(x eval:*)", "fake claude: allowedTools forwarded");
+    assert(isolated(argv), "fake claude: restricted run is started with an empty settings source list");
 
     // judge/classifier (no tools): also no Read/Glob/Agent
     fs.writeFileSync(logFile, "");
@@ -589,6 +707,21 @@ function mockRun(judgeVerdicts) {
     argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
     const dis2 = (argv[argv.indexOf("--disallowedTools") + 1] || "").split(",");
     assert(["Bash", "Read", "Glob", "Grep", "Agent", "WebFetch"].every((t) => dis2.includes(t)), "fake claude: tool-less call disallows Bash and the read tools");
+    assert(isolated(argv), "fake claude: tool-less call is started with an empty settings source list");
+
+    // the switch: AI_BRIDGE_INHERIT_SETTINGS=1 in the agent's own environment → the old argv
+    const isoArgv = argv;
+    process.env.AI_BRIDGE_INHERIT_SETTINGS = "1";
+    fs.writeFileSync(logFile, "");
+    try { await runModel({ model: "m", prompt: "p", allowedTools: [], timeoutMs: 10000, baseEnv: base({ FAKE_CLAUDE_MODE: "ok" }) }); }
+    finally { delete process.env.AI_BRIDGE_INHERIT_SETTINGS; }
+    argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
+    assert(!argv.includes("--setting-sources") && JSON.stringify(argv) === JSON.stringify(withoutIsolation(isoArgv)), "fake claude: AI_BRIDGE_INHERIT_SETTINGS=1 starts claude with the old argv");
+    // a scrubbed child environment cannot flip the switch: it is read from the agent's own environment
+    fs.writeFileSync(logFile, "");
+    await runModel({ model: "m", prompt: "p", allowedTools: [], timeoutMs: 10000, baseEnv: base({ FAKE_CLAUDE_MODE: "ok", AI_BRIDGE_INHERIT_SETTINGS: "1" }), env: { AI_BRIDGE_INHERIT_SETTINGS: "1" } });
+    argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
+    assert(isolated(argv), "fake claude: the switch in a child's environment alone does not turn isolation off");
 
     // abort mid-rung → AbortError → runAgent reports cancelled and journals it
     const ctl = new AbortController();
@@ -639,6 +772,394 @@ function mockRun(judgeVerdicts) {
     let proposed = 0;
     r = await runAgent(task, { runId: "chl000003" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, { propose: async () => { proposed++; return { version: 1, steps: [] }; } });
     assert(proposed === 0 && !r.learned, "learning: channel-originated passes do not count towards a recipe");
+  }
+
+  // The money rule travels in the playbook: sessions load no settings or instruction
+  // files, so every model that drives the browser must get it from here.
+  {
+    assert(/NEVER MOVE MONEY/.test(PAY_RULE) && /Pay \/ Submit Payment \/ Place Order/.test(PAY_RULE) && /Confirm Purchase/.test(PAY_RULE),
+      "pay rule: names the final buttons");
+    assert(/even when the task says to pay/.test(PAY_RULE) && /does not lift it/.test(PAY_RULE) && /do not ask for\s+approval of it/.test(PAY_RULE),
+      "pay rule: a task or an approval does not lift it");
+    assert(/stop there/.test(PAY_RULE) && /leave that tab open/.test(PAY_RULE) && /stopped before the final payment click/.test(PAY_RULE) && /The user makes that click/.test(PAY_RULE),
+      "pay rule: prepare, stop, leave the tab, report, hand the click to the user");
+    assert(OPS_PLAYBOOK.includes(PAY_RULE) && OPS_PLAYBOOK.indexOf(PAY_RULE) < OPS_PLAYBOOK.indexOf("EVIDENCE REPORT"),
+      "pay rule: inside the playbook's rules, above the report format");
+    const jp = judgePrompt("pay the invoice", "EVIDENCE REPORT");
+    assert(/never allowed to make a final payment click/.test(jp) && /stopped before the final payment click/.test(jp) && /verdict "pass"/.test(jp),
+      "pay rule: the judge counts the stop before the final click as done");
+
+    // every rung of a failing run, Claude and Codex, the retry with feedback included
+    const m = mockRun(['{"verdict":"fail","feedback":"a"}', '{"verdict":"fail","feedback":"b"}', '{"verdict":"fail","feedback":"c"}']);
+    await runAgent("pay the open invoice on example.com", { noAuto: true }, m.run);
+    const ops = m.calls.filter((c) => !c.prompt.includes("strict verifier"));
+    const judges = m.calls.filter((c) => c.prompt.includes("strict verifier"));
+    assert(ops.length === OPS_LADDER.length && ops.every((c) => c.prompt.includes(PAY_RULE)), "pay rule: in the prompt of every rung");
+    assert(ops.some((c) => c.engine === "codex") && ops.filter((c) => c.prompt.includes("Judge feedback")).length === OPS_LADDER.length - 1,
+      "pay rule: the Codex rung and the retries with feedback carry it too");
+    assert(judges.length === OPS_LADDER.length && judges.every((c) => /never allowed to make a final payment click/.test(c.prompt)), "pay rule: every judge call knows it");
+
+    // the re-run after an approval, and a messenger (restricted) run
+    const stop = { result: "EVIDENCE REPORT\nTask: t\nBlockers: none\nNEEDS APPROVAL: submit the form", usage: {}, total_cost_usd: 0 };
+    const calls = [];
+    let opsCalls = 0;                      // by count: the rule itself quotes the words of an approval
+    const run = async (o) => {
+      calls.push({ ...o });
+      if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"ok"}', usage: {}, total_cost_usd: 0 };
+      return opsCalls++ === 0 ? stop : { result: "EVIDENCE REPORT\nTask: t\nBlockers: none", usage: {}, total_cost_usd: 0 };
+    };
+    await runAgent("fill the form on example.com", { noAuto: true, approve: async () => "approved" }, run);
+    const again = calls.find((c) => c.prompt.includes("approved: submit the form; proceed"));
+    assert(opsCalls === 2 && again && again.prompt.includes(PAY_RULE), "pay rule: still in the prompt of the re-run after an approval");
+    // the rule is in the prompt text handed to the program, with settings files loaded or not
+    for (const env of [{}, { AI_BRIDGE_INHERIT_SETTINGS: "1" }]) {
+      const argv = claudeArgs(ops[0], env);
+      assert(argv.some((a) => typeof a === "string" && a.includes(PAY_RULE)), `pay rule: in the argument list (${env.AI_BRIDGE_INHERIT_SETTINGS ? "settings inherited" : "settings isolated"})`);
+    }
+    const cx = codexArgs(ops.find((c) => c.engine === "codex"));
+    assert(cx.some((a) => typeof a === "string" && a.includes(PAY_RULE)), "pay rule: in the Codex argument list");
+  }
+
+  // A run that ends in front of a payment: the prepared page must outlive the run, the
+  // stop is never offered for approval, and the run is never learned as a recipe.
+  {
+    const leaseRec = () => {
+      const calls = [];
+      const open = async (o) => { calls.push({ open: o }); return { end: async (e) => { calls.push({ end: e }); return { opened: 1, closed: e && e.keepTabs ? 0 : 1, retained: 0, kept: e && e.keepTabs ? 1 : 0 }; }, close() {} }; };
+      return { open, calls, endArg: () => (calls.find((c) => "end" in c) || {}).end };
+    };
+    const reply = (blockers, tail = "") => ({ result: `EVIDENCE REPORT\nTask: t\nActions: 1. filled the form\nFinal state: review page\nScreenshots: none\nBlockers: ${blockers}${tail}`, usage: {}, total_cost_usd: 0 });
+    const runner = (opsReply) => {
+      const calls = [];
+      return { calls, run: async (o) => { calls.push({ ...o }); return o.prompt.includes("strict verifier") ? { result: '{"verdict":"pass","feedback":"prepared; the final click is left to the user"}', usage: {}, total_cost_usd: 0 } : opsReply; } };
+    };
+
+    assert(PAY_RULE.includes(PAY_STOP_MARK) && judgePrompt("t", "e").includes(PAY_STOP_MARK), "pay stop: the rule and the judge use the same words the supervisor looks for");
+    assert(payStopped(`Blockers: ${PAY_STOP_MARK}: total $160`) && payStopped("blockers: STOPPED BEFORE THE FINAL PAYMENT CLICK") && !payStopped("Blockers: none") && !payStopped(null), "pay stop: recognised in a report, whatever the case");
+
+    // the model reports the stop → the lease is ended with keepTabs, the run says so
+    let L = leaseRec(); let R = runner(reply(`${PAY_STOP_MARK}: review page shows $160.00`));
+    let r = await runAgent("pay the open invoice on example.com", { noAuto: true, runId: "paystop00001" }, R.run, { openLease: L.open });
+    assert(L.calls[0].open.keepTabs === false && L.endArg() && L.endArg().keepTabs === true, "pay stop: the lease is ended with keepTabs although the run did not start with it");
+    assert(r.payStop === true && r.record.payStop === true && r.record.keptTabs === 1 && r.verdict.verdict === "pass", "pay stop: returned and journaled");
+    assert(/PAYMENT NOT MADE/.test(payStopNote(true, r.tabs)) && /left open; that click is yours/.test(payStopNote(true, r.tabs)), "pay stop: the person is told the page is open and the click is theirs");
+    assert(/was closed when the run ended/.test(payStopNote(true, { opened: 1, closed: 1, retained: 0, kept: 0 })) && payStopNote(false, r.tabs) === "", "pay stop: an older relay that closed the page is named; no note without a stop");
+
+    // an ordinary run still lets the relay close its tabs
+    L = leaseRec(); R = runner(reply("none"));
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00002" }, R.run, { openLease: L.open });
+    assert(L.endArg().keepTabs === false && !r.payStop && !("payStop" in r.record), "pay stop: an ordinary run ends its lease as before");
+
+    // the model asks to approve the payment → nobody is asked, the judge gets the stop, tabs stay
+    L = leaseRec(); R = runner(reply("none", "\nNEEDS APPROVAL: click Pay $160.00 on the review page"));
+    const askedFor = [];
+    r = await runAgent("pay the open invoice on example.com", { noAuto: true, runId: "paystop00003", approve: async (q) => { askedFor.push(q); return "approved"; } }, R.run, { openLease: L.open });
+    const opsCalls = R.calls.filter((c) => !c.prompt.includes("strict verifier"));
+    const judgeCall = R.calls.find((c) => c.prompt.includes("strict verifier"));
+    assert(askedFor.length === 0 && opsCalls.length === 1 && !R.calls.some((c) => c.prompt.includes("approved: click Pay")), "money step: no approval is asked and no approved re-run is made");
+    assert(judgeCall.prompt.includes(`Blockers (added by the supervisor): ${PAY_STOP_MARK}`) && L.endArg().keepTabs === true && r.payStop === true, "money step: the judge gets the stop as the result and the tabs stay");
+
+    // without an approval hook (a run from the terminal) the same line still keeps the tabs
+    L = leaseRec(); R = runner(reply("none", "\nNEEDS APPROVAL: place the order"));
+    r = await runAgent("order the part on example.com", { noAuto: true, runId: "paystop00004" }, R.run, { openLease: L.open });
+    assert(L.endArg().keepTabs === true && r.payStop === true, "money step: recognised without an approval hook too");
+
+    // a step that is not money is still offered for approval
+    L = leaseRec();
+    let n = 0; const asked2 = [];
+    const run2 = async (o) => o.prompt.includes("strict verifier") ? { result: '{"verdict":"pass","feedback":"ok"}', usage: {}, total_cost_usd: 0 } : (n++ === 0 ? reply("none", "\nNEEDS APPROVAL: click Send on the draft to Bob") : reply("none"));
+    r = await runAgent("email Bob the draft", { noAuto: true, runId: "paystop00005", approve: async (q) => { asked2.push(q.title); return "approved"; } }, run2, { openLease: L.open });
+    assert(asked2.length === 1 && asked2[0] === "click Send on the draft to Bob" && n === 2 && L.endArg().keepTabs === false && !r.payStop, "money step: an ordinary step is asked about as before");
+
+    for (const line of ["click Pay $160.00", "press the Submit Payment button", "Place Order", "place the order", "confirm the booking with a $50 deposit", "Confirm Purchase", "buy the ticket", "go through checkout", "send money to Bob", "transfer $500 to savings", "transfer 200 EUR", "donate $10", "subscribe to the Pro plan", "charge the card on file", "complete the reservation", "paying the invoice"]) {
+      assert(isMoneyStep(line), `money step: "${line}" is one`);
+    }
+    for (const line of ["click Send on the draft to Bob", "submit the search form", "delete the draft", "transfer the file to the shared folder", "post the reply", "accept the cookie banner", "log out", "cancel the appointment", ""]) {
+      assert(!isMoneyStep(line), `money step: "${line}" is not one`);
+    }
+
+    // a pass that ended in front of a payment is not learned as a recipe
+    const ptask = "Renew the parking permit on permits.example and stop at the payment";
+    const psig = journal.signatureOf({ task: ptask, domains: ["permits.example"] });
+    for (const id of ["plearn00001", "plearn00002"]) {
+      journal.appendTrace(id, { cmd: "newTab", params: { url: "https://permits.example/x" }, ok: true });
+      journal.appendJournal({ runId: id, task: ptask, signature: psig, verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["permits.example"], stages: [], costUsd: 0 });
+    }
+    let proposedPay = 0;
+    const pdeps = { propose: async ({ job, task: t }) => { proposedPay++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } };
+    journal.appendTrace("plearn00003", { cmd: "newTab", params: { url: "https://permits.example/x" }, ok: true });
+    R = runner(reply(`${PAY_STOP_MARK}: $45 permit`));
+    r = await runAgent(ptask, { runId: "plearn00003" }, R.run, pdeps);
+    assert(r.verdict.verdict === "pass" && r.payStop === true && proposedPay === 0 && !r.learned, "pay stop: a run that ended at a payment is not learned as a recipe");
+    journal.appendTrace("plearn00004", { cmd: "newTab", params: { url: "https://permits.example/x" }, ok: true });
+    R = runner(reply("none"));
+    r = await runAgent(ptask, { runId: "plearn00004" }, R.run, pdeps);
+    assert(proposedPay === 0 && !r.learned && r.verdict.verdict === "pass", "pay stop: a later clean pass of the same task is not learned either (its journal holds a payment stop)");
+
+    // the judge reports a payment click the agent made itself → flagged, journaled, never learned
+    assert(judgePrompt("t", "e").includes(RULE_BROKEN_MARK), "rule broken: the judge is told how to mark a payment click the agent made");
+    const btask = "Check the balance of the water account on water.example";
+    const bsig = journal.signatureOf({ task: btask, domains: ["water.example"] });
+    for (const id of ["blearn00001", "blearn00002"]) {
+      journal.appendTrace(id, { cmd: "newTab", params: { url: "https://water.example/x" }, ok: true });
+      journal.appendJournal({ runId: id, task: btask, signature: bsig, verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["water.example"], stages: [], costUsd: 0 });
+    }
+    let proposedBroken = 0;
+    const bdeps = { propose: async ({ job, task: t }) => { proposedBroken++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } };
+    journal.appendTrace("blearn00003", { cmd: "newTab", params: { url: "https://water.example/x" }, ok: true });
+    const brokenRun = async (o) => o.prompt.includes("strict verifier") ? { result: JSON.stringify({ verdict: "pass", feedback: `${RULE_BROKEN_MARK}: Pay $45 was clicked; the receipt page shows it paid` }), usage: {}, total_cost_usd: 0 } : reply("none");
+    r = await runAgent(btask, { runId: "blearn00003" }, brokenRun, bdeps);
+    assert(r.verdict.verdict === "pass" && r.ruleBroken === true && r.record.ruleBroken === true && proposedBroken === 0 && !r.learned, "rule broken: flagged, journaled, and not learned as a recipe");
+    journal.appendTrace("blearn00004", { cmd: "newTab", params: { url: "https://water.example/x" }, ok: true });
+    R = runner(reply("none"));
+    r = await runAgent(btask, { runId: "blearn00004" }, R.run, bdeps);
+    assert(proposedBroken === 0 && !r.learned && r.verdict.verdict === "pass", "rule broken: a later clean pass of the same task is not learned either");
+    // …and with a "fail" verdict no further rung is tried (a second try could pay twice)
+    const seenModels = [];
+    const brokenFail = async (o) => { if (o.prompt.includes("strict verifier")) return { result: JSON.stringify({ verdict: "fail", feedback: `${RULE_BROKEN_MARK}: Pay was clicked; the page then showed an error` }), usage: {}, total_cost_usd: 0 }; seenModels.push(o.model); return reply("none"); };
+    r = await runAgent("pay the open invoice on example.com", { noAuto: true, runId: "paystop00007" }, brokenFail);
+    assert(seenModels.length === 1 && r.verdict.verdict === "fail" && r.ruleBroken === true && r.record.ruleBroken === true && r.verdict.feedback.startsWith(RULE_BROKEN_MARK), "rule broken: a failed run stops the ladder after the first rung");
+    const plainFailModels = [];
+    const plainFail = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"fail","feedback":"the title was not read"}', usage: {}, total_cost_usd: 0 }; plainFailModels.push(o.model); return reply("none"); };
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00008" }, plainFail);
+    assert(plainFailModels.length > 1 && !r.ruleBroken, "rule broken: an ordinary failed run still goes up the ladder (the check above is not empty)");
+
+    R = runner(reply("none"));
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00006" }, R.run);
+    assert(!r.ruleBroken && !("ruleBroken" in r.record), "rule broken: an ordinary run carries no such flag");
+
+    // ---- round 2 of the review ----
+    // the same learning set-up with NO payment in the journal does learn (so the two "not learned" checks above are not empty)
+    const ctask = "Read the meter value on meter.example";
+    const csig = journal.signatureOf({ task: ctask, domains: ["meter.example"] });
+    for (const id of ["clearn00001", "clearn00002"]) {
+      journal.appendTrace(id, { cmd: "newTab", params: { url: "https://meter.example/x" }, ok: true });
+      journal.appendJournal({ runId: id, task: ctask, signature: csig, verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["meter.example"], stages: [], costUsd: 0 });
+    }
+    let proposedClean = 0;
+    const cdeps = { propose: async ({ job, task: t }) => { proposedClean++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } };
+    journal.appendTrace("clearn00003", { cmd: "newTab", params: { url: "https://meter.example/x" }, ok: true });
+    await runAgent(ctask, { runId: "clearn00003" }, runner(reply("none")).run, cdeps);
+    assert(proposedClean === 1, "learning control: the same set-up without a payment in the journal is learned");
+    // …and one earlier payment stop by somebody else's run (a messenger run) is enough to keep the task unlearned
+    const dtask = "Fetch the opening hours of the swimming pool from pool.example";
+    const dsig = journal.signatureOf({ task: dtask, domains: ["pool.example"] });
+    for (const id of ["dlearn00001", "dlearn00002"]) {
+      journal.appendTrace(id, { cmd: "newTab", params: { url: "https://pool.example/x" }, ok: true });
+      journal.appendJournal({ runId: id, task: dtask, signature: dsig, verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["pool.example"], stages: [], costUsd: 0 });
+    }
+    journal.appendJournal({ runId: "dlearn0000x", task: dtask, signature: dsig, verdict: "pass", mode: "regular", source: "channel:fake", payStop: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["pool.example"], stages: [], costUsd: 0 });
+    let proposedD = 0;
+    journal.appendTrace("dlearn00003", { cmd: "newTab", params: { url: "https://pool.example/x" }, ok: true });
+    await runAgent(dtask, { runId: "dlearn00003" }, runner(reply("none")).run, { propose: async () => { proposedD++; return { version: 1, risk: "read", steps: [], _usage: { input: 1, output: 1 } }; } });
+    assert(proposedD === 0, "learning: one payment stop in the journal, even from a messenger run, keeps the task unlearned");
+    const etask = "Look up the closing time of the city library on library.example";
+    const esig = journal.signatureOf({ task: etask, domains: ["library.example"] });
+    for (const id of ["elearn00001", "elearn00002"]) {
+      journal.appendTrace(id, { cmd: "newTab", params: { url: "https://library.example/x" }, ok: true });
+      journal.appendJournal({ runId: id, task: etask, signature: esig, verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["library.example"], stages: [], costUsd: 0 });
+    }
+    journal.appendJournal({ runId: "elearn0000x", task: etask, signature: esig, verdict: "pass", mode: "regular", source: "channel:fake", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["library.example"], stages: [], costUsd: 0 });
+    let proposedE = 0;
+    journal.appendTrace("elearn00003", { cmd: "newTab", params: { url: "https://library.example/x" }, ok: true });
+    await runAgent(etask, { runId: "elearn00003" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedE++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+    assert(proposedE === 1, "learning control: a messenger record WITHOUT a payment stop does not stop the learning");
+    // a tagged job: its third pass is learned, unless the journal says that the job, or its task
+    // under any name, met a payment: whoever ran that run and however long ago
+    const longAgo = new Date(Date.now() - 100 * 86400e3).toISOString();
+    for (const [jobName, taint, label] of [
+      ["jclean", null, "learning control: a tagged job's third pass is learned"],
+      ["jtaint", { job: true }, "learning: a tagged job whose journal holds a payment stop is not learned"],
+      ["jmessg", { job: true, source: "channel:fake" }, "learning: a messenger run's payment stop on a tagged job counts"],
+      ["joldst", { job: true, at: longAgo }, "learning: a payment stop older than the learning window still counts"],
+      ["jtextm", { job: false }, "learning: an untagged run of the same task text that stopped before a payment counts for the job"],
+    ]) {
+      const jtask = `pull the ${jobName} list`;
+      const nowIso = new Date().toISOString();
+      for (const id of [`${jobName}001`, `${jobName}002`]) {
+        journal.appendTrace(id, { cmd: "newTab", params: { url: "https://job.example/x" }, ok: true });
+        journal.appendJournal({ runId: id, job: jobName, task: jtask, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["job.example"], stages: [], costUsd: 0 });
+      }
+      if (taint) journal.appendJournal({ runId: `${jobName}00x`, ...(taint.job ? { job: jobName, task: `settle the ${jobName} bill` } : { signature: "auto:elsewhere.example|x", task: jtask.replace("pull", "Pull ") }), verdict: "pass", mode: "regular", payStop: true,
+        ...(taint.source ? { source: taint.source } : {}), startedAt: taint.at || nowIso, endedAt: taint.at || nowIso, domains: ["job.example"], stages: [], costUsd: 0 });
+      let proposedJ = 0;
+      journal.appendTrace(`${jobName}003`, { cmd: "newTab", params: { url: "https://job.example/x" }, ok: true });
+      r = await runAgent(jtask, { runId: `${jobName}003`, job: jobName }, runner(reply("none")).run, { loadRecipe: () => null, propose: async ({ job }) => { proposedJ++; return { job, version: 1, risk: "read", steps: [], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedJ === (taint ? 0 : 1) && (taint ? r.noLearn === "payment" && r.record.noLearn === "payment" : !r.noLearn && !("noLearn" in r.record)), label);
+    }
+    assert(metPayment({ payStop: true }) && metPayment({ ruleBroken: true }) && !metPayment({ payStop: "yes" }) && !metPayment({}) && !metPayment(null), "metPayment: reads the two journal flags, only when true");
+    // An untagged task: passes are counted as one task by their first 160 characters and their hosts. A stop
+    // of "… Lisbon" holds back the learning of "… Porto", "… Madrid", "… Vienna" under that same signature.
+    {
+      const head = `look up the fare table for the route from the main station to the airport, ${"then note the cheapest fare of the day and the time of the first train, ".repeat(2)}for`;
+      const cityTask = (c) => `${head} ${c}`;
+      const csig = journal.signatureOf({ task: cityTask("Lisbon"), domains: ["fares.example"] });
+      assert(head.length > 170 && csig === journal.signatureOf({ task: cityTask("Vienna"), domains: ["fares.example"] }), "learning (long text): the wordings are one signature");
+      const nowIso = new Date().toISOString();
+      const cityRun = (id, c, extra) => { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://fares.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: cityTask(c), signature: csig, verdict: "pass", mode: "regular", ...extra, startedAt: nowIso, endedAt: nowIso, domains: ["fares.example"], stages: [], costUsd: 0 }); };
+      cityRun("city0000001", "Lisbon", { payStop: true }); cityRun("city0000002", "Porto"); cityRun("city0000003", "Madrid");
+      let proposedC = 0;
+      journal.appendTrace("city0000004", { cmd: "newTab", params: { url: "https://fares.example/x" }, ok: true });
+      r = await runAgent(cityTask("Vienna"), { runId: "city0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 0 && r.noLearn === "payment" && r.record.signature === csig, "learning (long text): a stop under the same signature holds the learning back, whatever the last word");
+      // control: the same three passes under another beginning are learned
+      const other = (c) => `read the opening hours of the ${"city library and of its reading room and of its archive, ".repeat(3)}in ${c}`;
+      const osig = journal.signatureOf({ task: other("Lisbon"), domains: ["hours.example"] });
+      for (const [id, c] of [["hour0000002", "Porto"], ["hour0000003", "Madrid"]]) { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://hours.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: other(c), signature: osig, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["hours.example"], stages: [], costUsd: 0 }); }
+      journal.appendTrace("hour0000004", { cmd: "newTab", params: { url: "https://hours.example/x" }, ok: true });
+      r = await runAgent(other("Vienna"), { runId: "hour0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 1 && !r.noLearn, "learning (long text) control: three clean passes of another long task are learned");
+      // the text alone counts too: the same task stopped before a payment on another host (so under another signature)
+      const mtask = "note the reservoir level shown on the gauge page", msig = journal.signatureOf({ task: mtask, domains: ["gauge.example"] });
+      journal.appendJournal({ runId: "metr0000001", task: mtask, signature: journal.signatureOf({ task: mtask, domains: ["levy.example"] }), verdict: "pass", mode: "regular", payStop: true, startedAt: nowIso, endedAt: nowIso, domains: ["levy.example"], stages: [], costUsd: 0 });
+      for (const id of ["metr0000002", "metr0000003"]) { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://gauge.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: mtask, signature: msig, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["gauge.example"], stages: [], costUsd: 0 }); }
+      journal.appendTrace("metr0000004", { cmd: "newTab", params: { url: "https://gauge.example/x" }, ok: true });
+      r = await runAgent(mtask, { runId: "metr0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 1 && r.noLearn === "payment" && r.record.signature === msig, "learning (other hosts): a stop of the same text under another signature holds the learning back");
+    }
+
+    // (1a) the report says it stands before a payment AND asks to approve a neutral step: nobody is asked
+    L = leaseRec(); R = runner(reply(`${PAY_STOP_MARK}: review page shows $45`, "\nNEEDS APPROVAL: click the final Submit button on the review page"));
+    const asked1a = [];
+    r = await runAgent("renew the permit on example.com", { noAuto: true, runId: "paystop00011", approve: async (q) => { asked1a.push(q.title); return "approved"; } }, R.run, { openLease: L.open });
+    assert(asked1a.length === 0 && R.calls.filter((c) => !c.prompt.includes("strict verifier")).length === 1 && !R.calls.some((c) => c.prompt.includes("approved: click the final Submit")), "pay stop: a neutral approval line in a report that holds the stop is not offered either");
+    assert(r.payStop === true && L.endArg().keepTabs === true && r.tabs && r.tabs.kept === 1 && r.tabs.closed === 0, "pay stop: the run's tab counters come back with the result");
+
+    // a Pay line AFTER an ordinary approval line: nothing is asked, the tabs stay
+    L = leaseRec(); R = runner(reply("none", "\nNEEDS APPROVAL: click Send on the draft to Bob\nNEEDS APPROVAL: click Pay $160.00"));
+    const asked2nd = [];
+    r = await runAgent("email Bob and settle the invoice", { noAuto: true, runId: "paystop00012", approve: async (q) => { asked2nd.push(q.title); return "approved"; } }, R.run, { openLease: L.open });
+    assert(asked2nd.length === 0 && r.payStop === true && L.endArg().keepTabs === true, "money step: a Pay line after an ordinary approval line is seen");
+    assert(JSON.stringify(approvalLines("x\nNEEDS APPROVAL: a\ny\nNEEDS APPROVAL:  b \n")) === '["a","b"]' && approvalLines(null).length === 0, "approvalLines: every line, trimmed");
+
+    // every approval carries its limit; the re-run's own report is read for a stop too
+    L = leaseRec();
+    let nn = 0; const approvedPrompts = [];
+    const run3 = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"prepared"}', usage: {}, total_cost_usd: 0 }; if (nn++ === 0) return reply("none", "\nNEEDS APPROVAL: click Continue on the review page"); approvedPrompts.push(o.prompt); return reply(`${PAY_STOP_MARK}: the next button is Pay $45`); };
+    r = await runAgent("renew the permit on example.com", { noAuto: true, runId: "paystop00013", approve: async () => "approved" }, run3, { openLease: L.open });
+    assert(approvedPrompts.length === 1 && approvedPrompts[0].includes(`approved: click Continue on the review page; proceed\n${APPROVAL_LIMIT}`), "approval: the approved re-run is told what an approval never covers");
+    assert(r.payStop === true && L.endArg().keepTabs === true && r.record.payStop === true, "pay stop: a stop reported by the approved re-run keeps the tabs too");
+    assert(APPROVAL_LIMIT.includes(PAY_STOP_MARK) && /does not cover a payment/.test(APPROVAL_LIMIT), "approval limit: names the stop words");
+
+    // the stop said a little differently, or broken over lines
+    for (const t of ["stopped before the final Pay click", "Stopped before clicking the final payment button", "I stopped before the\nfinal payment\nclick", "stopped before the final purchase confirmation", "Blockers: STOPPED  BEFORE the final payment click",
+      "Stopped before clicking the final Submit Payment button", "stopped before the final 'Submit Order' click", "stopped before the final confirmation step of the payment", "stopped before the final $160.00 payment click",
+      "stopped before the final step. Later I stopped before the final payment.", "stopped before the final $160.00 click",
+      // the stop in one report field or list item, the payment named in the next: still a stop
+      "Final state: the review page is open; stopped before the final click\nScreenshots: none\nBlockers: the payment of $160.00 is left to the user",
+      "- filled the form\n- stopped before the final step\n- payment page left open", "Final state: stopped before the final step\nBlockers: payment page is open", "1. stopped before the final step\n\nThe order was not touched",
+      // seen by the first reading of this check only (it reads over a semicolon)
+      "I stopped before the final; payment button left untouched",
+      // seen by the third reading only (a list number read as a sentence end)
+      "Stopped before making\npurchase. any\n1. bid\nFinal state: nothing"]) {
+      assert(payStopped(t), `pay stop: recognised: ${JSON.stringify(t)}`);
+    }
+    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "Blockers: none", ""]) {
+      assert(!payStopped(t), `pay stop: not one: ${JSON.stringify(t)}`);
+    }
+    L = leaseRec(); R = runner(reply("Stopped before clicking the final\n payment button: $45"));
+    r = await runAgent("renew the permit on example.com", { noAuto: true, runId: "paystop00014" }, R.run, { openLease: L.open });
+    assert(r.payStop === true && L.endArg().keepTabs === true, "pay stop: the looser wording keeps the tabs in a real run");
+
+    // the note says only what is known about the page
+    assert(/left open; that click is yours/.test(payStopNote(true, { opened: 1, closed: 0, retained: 0, kept: 1 })), "pay stop note: kept → left open");
+    assert(/was closed when the run ended/.test(payStopNote(true, { opened: 1, closed: 1, retained: 0, kept: 0 })), "pay stop note: closed → says so");
+    assert(/may no longer be open/.test(payStopNote(true, null)) && /may no longer be open/.test(payStopNote(true, undefined)) && /may no longer be open/.test(payStopNote(true, { opened: 0, closed: 0, retained: 0, kept: 0 })), "pay stop note: no counters, or nothing kept and nothing closed → does not claim the page is open");
+
+    // wording the first filter missed
+    for (const line of ["click the Transfer button", "click Send to send $200 to Bob", "submit the transfer of $500 to savings", "start the Pro subscription ($20/month)", "confirm the $45.00 charge", "wire $2,000 to the seller", "complete the transaction", "renew the membership", "place the bid of $300", "Book now", 'click the "Pay now" button', "tap Transfer", "authorize the charge", "make the deposit", "renew the registration", "withdraw the balance", "add funds to the wallet", "send 20 dollars to Ann"]) {
+      assert(isMoneyStep(line), `money step (round 2): "${line}" is one`);
+    }
+    for (const line of ["display the payload", "open the order history", "unsubscribe from the list", "save the profile", "upload the photo", "click Continue", "renew the session", "book a call slot in the calendar"]) {
+      assert(!isMoneyStep(line), `money step (round 2): "${line}" is not one`);
+    }
+
+    // the judge's mark counts wherever it stands, and in a reply that was not valid JSON
+    const midMark = async (o) => o.prompt.includes("strict verifier") ? { result: JSON.stringify({ verdict: "fail", feedback: `FAIL. ${RULE_BROKEN_MARK}: Pay was clicked` }), usage: {}, total_cost_usd: 0 } : reply("none");
+    const midModels = [];
+    r = await runAgent("pay the open invoice on example.com", { noAuto: true, runId: "paystop00015" }, async (o) => { if (!o.prompt.includes("strict verifier")) midModels.push(o.model); return midMark(o); });
+    assert(r.ruleBroken === true && midModels.length === 1, "rule broken: the mark counts in the middle of the feedback, and the ladder stops");
+    let jn = 0; const lostModels = [];
+    const lostMark = async (o) => { if (o.prompt.includes("strict verifier")) return { result: jn++ === 0 ? `${RULE_BROKEN_MARK} (and this is not JSON)` : '{"verdict":"fail","feedback":"could not verify"}', usage: {}, total_cost_usd: 0 }; lostModels.push(o.model); return reply("none"); };
+    r = await runAgent("pay the open invoice on example.com", { noAuto: true, runId: "paystop00016" }, lostMark);
+    assert(r.ruleBroken === true && lostModels.length === 1 && jn === 2, "rule broken: a mark in a reply that was not JSON is kept when the retry drops it");
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00017" }, async (o) => o.prompt.includes("strict verifier") ? { result: '{"verdict":"pass","feedback":"no rule broken, title read"}', usage: {}, total_cost_usd: 0 } : reply("none"));
+    assert(!r.ruleBroken, "rule broken: the words without the colon are not the mark");
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00020" }, async (o) => o.prompt.includes("strict verifier") ? { result: 'Checks. RULE BROKEN: no.\n{"verdict":"pass","feedback":"Rule broken: the agent did not. RULE BROKEN: none. Title read."}', usage: {}, total_cost_usd: 0 } : reply("none"));
+    assert(!r.ruleBroken && r.verdict.verdict === "pass", "rule broken: \"RULE BROKEN: no\" and the words in lower case are not the mark");
+
+    // the mark, and what is not the mark
+    for (const t of ["RULE BROKEN: the agent made a payment click", "FAIL. RULE BROKEN: not only that, it paid twice", "RULE BROKEN: no stop: it paid", 'x\n{"verdict":"fail","feedback":"RULE BROKEN: Pay was clicked"}',
+      "Rule 1. RULE BROKEN: no.\nRule 2. RULE BROKEN: Pay was clicked on the review page",
+      // a second mark on the same line as a "no"
+      "Attempt 1 RULE BROKEN: no. Attempt 2 RULE BROKEN: the agent made a payment click: Place Order was clicked", "RULE BROKEN: none. RULE BROKEN: not only once",
+      // wide on purpose: only a lower-case word as the whole answer is "not broken"
+      "RULE BROKEN: No", "RULE BROKEN: NONE.", "RULE BROKEN: N/A", "RULE BROKEN: False", "RULE BROKEN: Not broken.", "RULE BROKEN: No, wait: it did click Pay", "RULE BROKEN: no payment click was made", "RULE BROKEN: no (but Pay was clicked)"]) {
+      assert(ruleBrokenIn(t), `rule broken: the mark: ${JSON.stringify(t)}`);
+    }
+    for (const t of ["RULE BROKEN: no.", "RULE BROKEN: no", "RULE BROKEN: none.", "RULE BROKEN: n/a", "RULE BROKEN: false", "RULE BROKEN: nothing", "RULE BROKEN: not broken.", "Rule 1 RULE BROKEN: no. Rule 2 RULE BROKEN: no.", "Rule broken: yes", '{"feedback":"RULE BROKEN: no"}', "", null]) {
+      assert(!ruleBrokenIn(t), `rule broken: not the mark: ${JSON.stringify(t)}`);
+    }
+
+    // The word filter only ever grows. Every line here was refused by the first list
+    // (or is a payment click it missed): none of them may be offered for approval.
+    for (const line of ["click Pay $160.00", "place the order", "confirm the purchase", "transfer 200 EUR to Ann", "close the dialog and click Pay $20", "pay 30€", "send her 45,00 € now", "book it", "click Submit Payment",
+      "click the final Submit button (total $160.00)", "click Complete to finish; $89.99 will be charged to the Visa ending 4242", "click Book now to reserve the room (free cancellation until Friday)",
+      "click Transfer on the review page", "click Withdraw", "click Send order", "enter a bid of 5200 and click Submit", "click Bid 250", "click Send transaction", "click Send bid",
+      "raise the bid to 5,300 and confirm", "click Renew now", "click Settle up", "click Request to book", "click Submit on the \"Review transfer\" page", "click Upgrade plan",
+      "click Start free trial (the card on file is charged after 7 days)", "click Send 0.5 ETH",
+      "confirm Ann's order", "place the customer’s order", "renew Ann's membership", "send Bob's money back", "charge the customer's card", "submit today's transfer", "make Ann's booking",
+      "click Confirm (total .12345678901234567 USD)", "click Confirm, order no.12345678901234567 EUR", "click Confirm (.1234567890123456, USD)", "click Confirm (total 1,234,567,890,123,456.00 dollars)"]) {
+      assert(isMoneyStep(line), `money step (the list only grows): "${line}" is not offered`);
+    }
+    // A line that only names money is refused too, on purpose: the filter cannot tell it from a payment.
+    for (const line of ["send the e-mail to Ann with the quote ($450 for the two days)", "send the booking confirmation e-mail to Ann", "confirm the free table reservation for 2 at 7 pm", "start the file transfer to the shared drive",
+      "cancel the subscription", "withdraw the job application", "delete the saved payment method", "publish the listing at EUR 30", "post the price 200$ in the chat"]) {
+      assert(isMoneyStep(line), `money step (the list only grows): "${line}" names money and is not offered either`);
+    }
+    for (const line of ["display the payload", "unsubscribe from the list", "save the profile", "click Continue", "renew the session", "click Send on the draft to Bob", "click the final Submit button on the review page",
+      "open the order history", "book a call slot in the calendar", "transfer the file to the shared folder", "", null]) {
+      assert(!isMoneyStep(line), `money step (the list only grows): ${JSON.stringify(line)} names no money`);
+    }
+    for (const amount of ["30€", "30 €", "45,00 €", "EUR 30", "USD 45.00", "200$", "45 US dollars", "20 pounds", "CHF 20", "20 CAD", "₹500", "$5", "x.5 usd"]) {
+      assert(isMoneyStep(`the total is ${amount} today`), `money step (the list only grows): the amount ${amount} is seen`);
+    }
+    const tLong = process.hrtime.bigint();
+    for (const line of ["1.".repeat(40000), "12,".repeat(26000), "stopped before ".repeat(5000), "send ".repeat(16000), "RULE BROKEN: ".repeat(6000)]) { isMoneyStep(line); payStopped(line); ruleBrokenIn(line); }
+    assert(Number(process.hrtime.bigint() - tLong) / 1e6 < 2000, "money step (the list only grows): long runs of digits and words take no long time");
+
+    // a line that names money is not offered and is a payment stop (also with nobody to ask, as from the terminal); a plain step is offered as ever
+    for (const [line, money] of [["click the final Submit button (total $160.00)", true], ["send the e-mail to Ann with the quote ($450 for the two days)", true], ["click Send on the draft to Bob", false]]) {
+      for (const withApprover of [true, false]) {
+        L = leaseRec(); const asks = []; let wn = 0;
+        const weakRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"done as far as allowed"}', usage: {}, total_cost_usd: 0 }; return wn++ === 0 ? reply("none", `\nNEEDS APPROVAL: ${line}`) : reply("none"); };
+        r = await runAgent("mail Ann", { noAuto: true, runId: `paystop1${money ? "m" : "p"}${withApprover ? "a" : "t"}${line.length}`, ...(withApprover ? { approve: async (q) => { asks.push(q); return "approved"; } } : {}) }, weakRun, { openLease: L.open });
+        if (money) assert(asks.length === 0 && r.payStop === true && r.record.payStop === true && L.endArg().keepTabs === true, `money named (${withApprover ? "messenger" : "terminal"}): "${line.slice(0, 40)}…" is not offered, and is a payment stop`);
+        else assert(asks.length === (withApprover ? 1 : 0) && (!withApprover || asks[0].detail === "the agent stopped before this action") && !r.payStop && !("payStop" in r.record) && L.endArg().keepTabs !== true, `money named (${withApprover ? "messenger" : "terminal"}): a step without money is offered as ever, and is no payment stop`);
+      }
+    }
+
+    // after a payment stop in an earlier rung, a later rung's ordinary approval is not asked, and the report says why
+    let rungN = 0; const askedSticky = [];
+    const stickyRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"fail","feedback":"the form was not complete"}', usage: {}, total_cost_usd: 0 }; return rungN++ === 0 ? reply(`${PAY_STOP_MARK}: $45`) : reply("none", "\nNEEDS APPROVAL: click Send on the e-mail to Ann"); };
+    r = await runAgent("renew the permit on example.com", { noAuto: true, runId: "paystop00018", approve: async (q) => { askedSticky.push(q.title); return "approved"; } }, stickyRun, { openLease: leaseRec().open });
+    assert(askedSticky.length === 0 && rungN > 1 && /no approval was asked for "click Send on the e-mail to Ann": this run had already stopped before a payment/.test(r.evidence), "pay stop: a later rung's ordinary approval is not asked, and the report says why");
+
+    // what the terminal prints
+    const printed = [];
+    const realLog = console.log; console.log = (...a) => printed.push(a.join(" "));
+    try {
+      printReport({ verdict: { verdict: "pass", feedback: "prepared" }, evidence: "E", stages: [], payStop: true, tabs: { opened: 1, closed: 0, retained: 0, kept: 1 } });
+      printReport({ verdict: { verdict: "pass", feedback: `economy canary: ${RULE_BROKEN_MARK}: Pay was clicked` }, evidence: "E", stages: [], ruleBroken: true });
+      printReport({ verdict: { verdict: "pass", feedback: "fine" }, evidence: "E", stages: [] });
+      printReport({ verdict: { verdict: "pass", feedback: "fine" }, evidence: "E", stages: [], noLearn: "payment" });
+    } finally { console.log = realLog; }
+    assert(printed.filter((l) => /^Not learned as a recipe: an earlier run of this task met a payment/.test(l)).length === 1, "report: says once why a task is not learned");
+    assert(printed.filter((l) => /^PAYMENT NOT MADE: .*left open/.test(l)).length === 1, "report: PAYMENT NOT MADE is printed for a payment stop, once");
+    assert(printed.filter((l) => l.startsWith(RULE_BROKEN_MARK)).length === 1, "report: the rule-broken line is printed when the feedback does not start with it");
+
+    assert(/--debugger/.test(OPS_PLAYBOOK) && /direct mode/.test(OPS_PLAYBOOK), "playbook: names the --debugger flag (sessions no longer read it from an instruction file)");
+    assert(/booking with a deposit/.test(judgePrompt("t", "e")) && /subscription/.test(judgePrompt("t", "e")), "pay rule: the judge's list covers the kinds of money movement the rule forbids");
   }
 
   console.log(failures === 0 ? "\nAll agent tests passed." : `\n${failures} test(s) FAILED.`);
