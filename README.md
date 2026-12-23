@@ -209,16 +209,30 @@ Requirements & notes:
   approval. It prepares everything up to the final confirmation screen, leaves
   that tab open and reports "stopped before the final payment click"; you make
   that click. The judge counts that stop as the task done. Around the
-  instruction the supervisor does four things in code: a run that ends this way
-  keeps its tabs open instead of closing them (the relay must run this version
-  too; the report says `PAYMENT NOT MADE` and whether the page is still open);
-  a `NEEDS APPROVAL` line that asks to pay or move money is never offered for
-  approval, from the terminal or from a messenger; such a run is never learned
-  as a recipe; and when the judge sees that the agent made a payment click
-  itself, its feedback starts with `RULE BROKEN`, no further rung is tried (a
-  second try could pay twice) and that run is not learned either. The rule
-  itself is still an instruction to a model, not a technical lock: keep
-  reading the report before you trust a payment page.
+  instruction the supervisor does this in code:
+  - A run whose report says it stopped before a payment keeps its tabs open
+    instead of closing them (the relay must run this version too). The report
+    says `PAYMENT NOT MADE` and what is known about the page: left open,
+    closed, or not known.
+  - An approval line that reads like a payment is not offered for approval in
+    a messenger run or session turn, and neither is any other step of a report
+    that says it stands before a payment. This is a word filter: English only,
+    and it cannot know neutral wording such as "click Continue". So every
+    approval that is given tells the model that it does not cover a payment.
+    (From the terminal nothing is ever asked: a `NEEDS APPROVAL` line ends the
+    run.)
+  - A task whose runs met a payment (a stop before one, or a click the judge
+    marked) is never turned into a recipe and never repairs one, also not by
+    `bridge recipe propose`.
+  - When the judge sees that the agent made a payment click itself, its
+    feedback carries `RULE BROKEN:`. No model rung follows (a second try could
+    pay twice), and a recipe whose replay got the mark is not counted as
+    passed.
+
+  Recipes replayed without a model are not read for the stop words; they are
+  assertions over recorded steps. The rule itself is still an instruction to a
+  model, not a technical lock: keep reading the report before you trust a
+  payment page.
 - Tag recurring jobs with `--job <name>` (e.g. from cron or a bot) so the journal
   can group them.
 

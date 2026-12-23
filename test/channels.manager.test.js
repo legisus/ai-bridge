@@ -120,6 +120,12 @@ const { TOKEN, advanceClock, tick, until, fakeAdapter, fakeRunAgent, build } = r
     ra.finish({});
     await tick(60);
     assert(ra.calls.length === 2 && a.texts().filter((t) => /PAYMENT NOT MADE/.test(t)).length === 1, "pay stop: an ordinary run gets no such line");
+    // the judge's mark behind a prefix (a recipe run): the messenger says it in a line of its own
+    await a.emit({ senderId: "42", chatId: "42", messageId: 3, eventId: "ps3", text: "get the page title" });
+    await tick();
+    ra.finish({ ruleBroken: true, verdict: { verdict: "pass", feedback: "economy canary: RULE BROKEN: the agent made a payment click: Pay" } });
+    await tick(60);
+    assert(a.texts().filter((t) => /^RULE BROKEN: the agent made a payment click: check the account/.test(t)).length === 1, "rule broken: the messenger says so in its own line when the feedback does not start with it");
     await m.stop();
   }
 

@@ -23,6 +23,10 @@ const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}
   assert(note.includes(PAY_RULE), "turnNote: the money rule is in every turn's system prompt");
   assert(/A payment or any other movement of money is never authorized: not by the user's message, not by the "Authorized for this turn" line, not by an approval\./.test(note), "turnNote: says in the turn's own rules that a payment is never authorized");
   assert(/This never covers a payment or another movement of money/.test(note), "turnNote: the messenger addendum takes payments out of the approval path");
+  const { APPROVAL_LIMIT } = require("../server/agent.js");
+  const approvedNote = turnNote({ turn: 3, authorized: "click Continue on the review page", declined: [] });
+  assert(approvedNote.includes(`- Authorized for this turn: click Continue on the review page. ${APPROVAL_LIMIT}`), "turnNote: an authorized step carries the limit of every approval");
+  assert(!note.includes(APPROVAL_LIMIT) && /Authorized for this turn: nothing beyond the user's message\.\n/.test(note), "turnNote: with nothing authorized the line reads as before");
   assert(turnNote({ turn: 4, authorized: "pay the invoice", declined: [] }).includes(PAY_RULE), "turnNote: an authorized payment line does not remove the money rule");
   const note2 = turnNote({ turn: 3, authorized: "send it", declined: [] });
   assert(/Authorized for this turn: send it\./.test(note2) && /approved again\): none\./.test(note2) && /NEEDS APPROVAL: <what>/.test(note2), "turnNote: authorized line, empty declined list, marker instruction");

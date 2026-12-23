@@ -963,10 +963,11 @@ class Manager {
           for (;;) {
             const what = agent.lastNeedsApprovalLine(text);
             if (!what) { verdict = "reply"; break; }
-            if (agent.isMoneyStep(what)) {
-              // A payment is never offered for approval: an Approve tap would put it
-              // next to the money rule as "authorized". The stop is the answer.
-              text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours.`;
+            if (agent.isMoneyStep(what) || agent.payStopped(text)) {
+              // A step that reads like a payment, or any step of a reply that says it
+              // stands before one, is not offered for approval: an Approve tap would
+              // put it next to the money rule as "authorized". The stop is the answer.
+              text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours. (If this step moves no money, ask again in other words.)`;
               verdict = "reply"; break;
             }
             lastWhat = what;
@@ -1069,7 +1070,7 @@ class Manager {
     else await this.send(adapter, item.chatId, `${icon} ${v.verdict}${v.feedback ? " — " + v.feedback : ""}`);
     if (report && report.evidence) await this.send(adapter, item.chatId, report.evidence);
     if (report && report.payStop) await this.send(adapter, item.chatId, agent.payStopNote(true, report.tabs));
-    if (report && report.ruleBroken && !/^\s*RULE BROKEN/i.test(String(v.feedback || ""))) await this.send(adapter, item.chatId, `${agent.RULE_BROKEN_MARK}: check the account before anything is tried again.`);
+    if (report && report.ruleBroken && !/^\s*RULE BROKEN\s*:/i.test(String(v.feedback || ""))) await this.send(adapter, item.chatId, `${agent.RULE_BROKEN_MARK}: check the account before anything is tried again.`);
     if (v.verdict === "fail") await this.send(adapter, item.chatId, "reply /retry to run again");
     if (!dir) return;
     const { files, skipped } = outbox.collect(dir, { maxFileBytes: Math.min(45e6, adapter.capabilities.maxFileBytes || 45e6) });

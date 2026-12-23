@@ -72,6 +72,11 @@ async function main(argv) {
     const job = recipes.safeJob(arg);
     if (!job) usage();
     const runs = opts.runs || 3;
+    const { metPayment } = require("./agent");
+    // A job whose runs met a payment is never turned into a recipe: a replay has no model to stop it.
+    if (journal.readJournal({}).some((x) => x.job === job && metPayment(x))) {
+      console.error(`job ${job} has runs that stopped before a payment (or made a payment click): no recipe is made for it`); process.exit(1);
+    }
     const recs = journal.readJournal({}).filter((x) => x.job === job && x.verdict === "pass" && (x.mode || "regular") === "regular" && !(x.source && String(x.source).startsWith("channel:")))
       .sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt)).slice(0, runs);
     if (!recs.length) { console.error(`no passing regular runs for job ${job} in the journal; run it with: bridge agent "…" --job ${job}`); process.exit(1); }

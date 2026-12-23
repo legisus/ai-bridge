@@ -216,9 +216,20 @@ pairing.save({ pending: [], approved: [
     const callsD2 = rt.calls.length;
     rt.finish({ text: "The review page shows $50.\nNEEDS APPROVAL: click Pay $50" }); await tick(80);
     assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD2 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click Pay/.test(x.text)), "money step: no Approve button for the pay click");
-    assert(rt.calls.length === callsD2 && lastRec().verdict === "reply" && lastRec().stages.length === 1 && /The final click is yours\.$/.test(last()) && /NEEDS APPROVAL: click Pay \$50/.test(last()), "money step: the turn ends as a reply, with no continuation, and says whose click it is");
+    assert(rt.calls.length === callsD2 && lastRec().verdict === "reply" && lastRec().stages.length === 1 && /The final click is yours\. \(If this step moves no money, ask again in other words\.\)$/.test(last()) && /NEEDS APPROVAL: click Pay \$50/.test(last()), "money step: the turn ends as a reply, with no continuation, and says whose click it is");
     await say("what next"); await tick();
     assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt) && !/approved again\): [^\n]*click Pay/.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "money step: nothing about the payment is carried as authorized or declined into the next turn");
+    rt.finish({ text: "ok" }); await tick(80);
+
+    // ---- D3) a reply that says it stands before a payment and asks to approve a neutral step: no button either
+    advanceClock(61000);
+    const buttonsD3 = a.sent.filter((x) => x.type === "buttons").length;
+    await say("pay the permit fee"); await tick(); await tap("approve");   // the intent gate asks (a write); that is not the approval tested here
+    const callsD3 = rt.calls.length;
+    rt.finish({ text: "Everything is filled in. I stopped before the final payment click: the page shows $45.\nNEEDS APPROVAL: click the final Submit button on the review page" }); await tick(80);
+    assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD3 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click the final Submit/.test(x.text)) && rt.calls.length === callsD3 && lastRec().verdict === "reply", "pay stop in a turn: a neutral approval line is not offered when the reply says it stands before a payment");
+    await say("what next"); await tick();
+    assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "pay stop in a turn: nothing is carried as authorized");
     rt.finish({ text: "ok" }); await tick(80);
 
     // ---- E) pause during approval: no continuation, stays paused

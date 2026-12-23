@@ -121,6 +121,11 @@ const readReg = (relay) => JSON.parse(fs.readFileSync(path.join(relay.home, "tab
     await cli(relay, ["newTab", '{"url":"https://e.example/"}', "--timeout", "3000"], runEnv("runE00000001"));
     const tabsE = await leaseE.end();
     assert(tabsE && tabsE.closed === 1 && tabsE.kept === 0 && !readReg(relay).tabs.some((r) => r.runId === "runE00000001"), "runEnd without the request: the run's tab is closed as before");
+    // over the wire only the value true keeps: a truthy "yes" closes as before
+    const leaseG = await leaseSocket(relay, { runId: "runG00000001" });
+    await cli(relay, ["newTab", '{"url":"https://g.example/"}', "--timeout", "3000"], runEnv("runG00000001"));
+    const ackG = await leaseG.end({ keepTabs: "yes" });
+    assert(ackG.ok === true && ackG.tabs.closed === 1 && ackG.tabs.kept === 0 && !readReg(relay).tabs.some((r) => r.runId === "runG00000001"), "runEnd with keepTabs \"yes\": not the value true, the tab is closed");
     closeCount = ext.received.filter((m) => m.cmd === "closeTabs").length;   // the checks below count from here
 
     // run ended while revoked → retained, no closeTabs

@@ -143,7 +143,7 @@ function leaseSocket(relay, { runId, client = "test", keepTabs = false }) {
   const lease = {
     ws, messages: [],
     send(obj) { ws.send(JSON.stringify(obj)); },
-    end() {
+    end(extra = {}) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("no runEnd ack")), 10000);
         const onMsg = (d) => {
@@ -154,7 +154,7 @@ function leaseSocket(relay, { runId, client = "test", keepTabs = false }) {
           resolve(m);
         };
         ws.on("message", onMsg);
-        lease.send({ type: "runEnd", runId });
+        lease.send({ type: "runEnd", runId, ...extra });
       });
     },
     close() { try { ws.close(); } catch {} },
