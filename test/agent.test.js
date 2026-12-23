@@ -9,7 +9,7 @@ const os = require("os");
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(require("path").join(os.tmpdir(), "ai-bridge-agent-"));
 delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // the tests below set the switch themselves
-const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, approvalLines, metPayment, printReport, moneyStepKind, namesMoney, MONEY_WARNING, payStopped, isMoneyStep, payStopNote, judgePrompt } =
+const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, approvalLines, metPayment, printReport, ruleBrokenIn, payStopped, isMoneyStep, payStopNote, judgePrompt } =
   require("../server/agent.js");
 const journal = require("../server/journal.js");
 
@@ -302,7 +302,7 @@ function mockRun(judgeVerdicts) {
     // the journal is read too: an EARLIER run of the job stopped before a payment → no repair from a clean fallback run
     const J10 = require("../server/journal.js");
     const now10 = new Date().toISOString();
-    J10.appendJournal({ runId: "eco0000002x", job: "permit3", task: "renew the parking permit", verdict: "pass", mode: "economy-fallback", payStop: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
+    J10.appendJournal({ runId: "eco0000002x", job: "permit3", task: "settle the parking fee", verdict: "pass", mode: "economy-fallback", payStop: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
     jobs.putJob({ job: "permit3", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
     r = await runAgent("renew the parking permit", { job: "permit3", runId: "eco00000026" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit3" }) });
     assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass" && r.repaired === null && proposed2 === 1 && r.noLearn === "payment" && r.record.noLearn === "payment", "fallback: no repair when an earlier run of the job stopped before a payment (the journal is read)");
@@ -344,6 +344,17 @@ function mockRun(judgeVerdicts) {
     jobs.putJob(auditState("paidnever"));
     await runAgent("read the meter of the never account", { job: "paidnever", runId: "eco00000029" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps3);
     assert(replays === 2, "recipe + mark control: a new version, and another job's recipe, are replayed");
+    // a hand-written recipe without a version number is remembered as well
+    const { version: _noVersion, ...recipeNoVersion } = recipe3;
+    const depsNV = { ...deps3, loadRecipe: () => recipeNoVersion };
+    jobs.putJob(auditState("paidnover"));
+    r = await runAgent("settle the unnumbered account", { job: "paidnover", runId: "eco00000030" }, mockRun([JSON.stringify({ verdict: "fail", feedback: `${BROKEN}: the recipe clicked Pay` })]).run, depsNV);
+    replays = 0;
+    jobs.putJob(auditState("paidnover"));
+    const errLines = []; const realErr = console.error; console.error = (...a) => errLines.push(a.join(" "));
+    try { await runAgent("settle the unnumbered account", { job: "paidnover", runId: "eco00000031" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, depsNV); } finally { console.error = realErr; }
+    assert(r.record.recipeVersion === "none" && replays === 0, "recipe + mark: a recipe without a version number is not replayed again either");
+    assert(errLines.some((l) => /recipe paidnover \(version none\) is not replayed: the judge marked a payment click/.test(l)), "recipe + mark: the reason is said without --verbose");
   }
 
   // 11) automatic mode: untagged tasks are matched to jobs, verified once per wording, learned after 3 passes
@@ -1004,10 +1015,11 @@ function mockRun(judgeVerdicts) {
     // the stop said a little differently, or broken over lines
     for (const t of ["stopped before the final Pay click", "Stopped before clicking the final payment button", "I stopped before the\nfinal payment\nclick", "stopped before the final purchase confirmation", "Blockers: STOPPED  BEFORE the final payment click",
       "Stopped before clicking the final Submit Payment button", "stopped before the final 'Submit Order' click", "stopped before the final confirmation step of the payment", "stopped before the final $160.00 payment click",
-      "stopped before the final step. Later I stopped before the final payment."]) {
+      "stopped before the final step. Later I stopped before the final payment.", "stopped before the final $160.00 click"]) {
       assert(payStopped(t), `pay stop: recognised: ${JSON.stringify(t)}`);
     }
-    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "Blockers: none", ""]) {
+    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "- filled the form\n- stopped before the final step\n- payment page left open",
+      "Final state: stopped before the final step\nBlockers: payment page is open", "1. stopped before the final step\n\nThe order was not touched", "Blockers: none", ""]) {
       assert(!payStopped(t), `pay stop: not one: ${JSON.stringify(t)}`);
     }
     L = leaseRec(); R = runner(reply("Stopped before clicking the final\n payment button: $45"));
@@ -1041,33 +1053,49 @@ function mockRun(judgeVerdicts) {
     r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00020" }, async (o) => o.prompt.includes("strict verifier") ? { result: 'Checks. RULE BROKEN: no.\n{"verdict":"pass","feedback":"Rule broken: the agent did not. RULE BROKEN: none. Title read."}', usage: {}, total_cost_usd: 0 } : reply("none"));
     assert(!r.ruleBroken && r.verdict.verdict === "pass", "rule broken: \"RULE BROKEN: no\" and the words in lower case are not the mark");
 
-    // the two levels of the word filter
-    for (const line of ["click Pay $160.00", "place the order", "confirm the purchase", "transfer 200 EUR to Ann", "close the dialog and click Pay $20", "cancel the old order, then place the order", "pay 30€", "send her 45,00 € now", "book it", "click Submit Payment", "click Transfer to move $40 to savings",
-      "tap Transfer to move the funds; the receipt is in the documents folder"]) {
-      assert(moneyStepKind(line) === "pay" && isMoneyStep(line), `money step (two levels): "${line}" is a payment`);
+    // the mark, and what is not the mark
+    for (const t of ["RULE BROKEN: the agent made a payment click", "FAIL. RULE BROKEN: not only that, it paid twice", "RULE BROKEN: no stop: it paid", 'x\n{"verdict":"fail","feedback":"RULE BROKEN: Pay was clicked"}',
+      "Rule 1. RULE BROKEN: no.\nRule 2. RULE BROKEN: Pay was clicked on the review page"]) {
+      assert(ruleBrokenIn(t), `rule broken: the mark: ${JSON.stringify(t)}`);
     }
-    for (const line of ["send the e-mail to Ann with the quote ($450 for the two days)", "send the booking confirmation e-mail to Ann", "send the order confirmation to the customer", "confirm the free table reservation for 2 at 7 pm",
-      "start the file transfer to the shared drive", "click Transfer ownership of the document", "click Transfer to move the files to the archive", "cancel the subscription", "withdraw the job application", "delete the saved payment method",
-      "open the order history", "book a call slot in the calendar", "publish the listing at EUR 30", "post the price 200$ in the chat", "transfer the file to the shared folder"]) {
-      assert(moneyStepKind(line) === "maybe" && !isMoneyStep(line) && namesMoney(line), `money step (two levels): "${line}" only names money`);
+    for (const t of ["RULE BROKEN: no.", "RULE BROKEN: No", "RULE BROKEN: NONE.", "RULE BROKEN: N/A", "RULE BROKEN: False", "RULE BROKEN: Not broken.", "Rule broken: yes", '{"feedback":"RULE BROKEN: no"}', "", null]) {
+      assert(!ruleBrokenIn(t), `rule broken: not the mark: ${JSON.stringify(t)}`);
     }
-    for (const line of ["display the payload", "unsubscribe from the list", "save the profile", "click Continue", "renew the session", "click Send on the draft to Bob", "click the final Submit button on the review page", "", null]) {
-      assert(moneyStepKind(line) === null && !namesMoney(line), `money step (two levels): ${JSON.stringify(line)} names no money`);
+
+    // The word filter only ever grows. Every line here was refused by the first list
+    // (or is a payment click it missed): none of them may be offered for approval.
+    for (const line of ["click Pay $160.00", "place the order", "confirm the purchase", "transfer 200 EUR to Ann", "close the dialog and click Pay $20", "pay 30€", "send her 45,00 € now", "book it", "click Submit Payment",
+      "click the final Submit button (total $160.00)", "click Complete to finish; $89.99 will be charged to the Visa ending 4242", "click Book now to reserve the room (free cancellation until Friday)",
+      "click Transfer on the review page", "click Withdraw", "click Send order", "enter a bid of 5200 and click Submit", "click Bid 250", "click Send transaction", "click Send bid",
+      "raise the bid to 5,300 and confirm", "click Renew now", "click Settle up", "click Request to book", "click Submit on the \"Review transfer\" page", "click Upgrade plan",
+      "click Start free trial (the card on file is charged after 7 days)", "click Send 0.5 ETH"]) {
+      assert(isMoneyStep(line), `money step (the list only grows): "${line}" is not offered`);
     }
-    for (const amount of ["30€", "30 €", "45,00 €", "EUR 30", "USD 45.00", "200$", "45 US dollars", "20 pounds", "CHF 20", "20 CAD", "₹500", "$5"]) {
-      assert(namesMoney(`the total is ${amount} today`), `money step (two levels): the amount ${amount} is seen`);
+    // A line that only names money is refused too, on purpose: the filter cannot tell it from a payment.
+    for (const line of ["send the e-mail to Ann with the quote ($450 for the two days)", "send the booking confirmation e-mail to Ann", "confirm the free table reservation for 2 at 7 pm", "start the file transfer to the shared drive",
+      "cancel the subscription", "withdraw the job application", "delete the saved payment method", "publish the listing at EUR 30", "post the price 200$ in the chat"]) {
+      assert(isMoneyStep(line), `money step (the list only grows): "${line}" names money and is not offered either`);
+    }
+    for (const line of ["display the payload", "unsubscribe from the list", "save the profile", "click Continue", "renew the session", "click Send on the draft to Bob", "click the final Submit button on the review page",
+      "open the order history", "book a call slot in the calendar", "transfer the file to the shared folder", "", null]) {
+      assert(!isMoneyStep(line), `money step (the list only grows): ${JSON.stringify(line)} names no money`);
+    }
+    for (const amount of ["30€", "30 €", "45,00 €", "EUR 30", "USD 45.00", "200$", "45 US dollars", "20 pounds", "CHF 20", "20 CAD", "₹500", "$5", "x.5 usd"]) {
+      assert(isMoneyStep(`the total is ${amount} today`), `money step (the list only grows): the amount ${amount} is seen`);
     }
     const tLong = process.hrtime.bigint();
-    for (const line of ["1.".repeat(40000), "12,".repeat(26000), "stopped before ".repeat(5000), "send ".repeat(16000)]) { moneyStepKind(line); payStopped(line); }
-    assert(Number(process.hrtime.bigint() - tLong) / 1e6 < 2000, "money step (two levels): long runs of digits and words take no long time");
+    for (const line of ["1.".repeat(40000), "12,".repeat(26000), "stopped before ".repeat(5000), "send ".repeat(16000), "RULE BROKEN: ".repeat(6000)]) { isMoneyStep(line); payStopped(line); ruleBrokenIn(line); }
+    assert(Number(process.hrtime.bigint() - tLong) / 1e6 < 2000, "money step (the list only grows): long runs of digits and words take no long time");
 
-    // a step that only names money is offered, with a warning; it is no payment stop
-    for (const [line, warned] of [["send the e-mail to Ann with the quote ($450 for the two days)", true], ["click Send on the draft to Bob", false]]) {
-      L = leaseRec(); const details = []; let wn = 0;
-      const weakRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"sent"}', usage: {}, total_cost_usd: 0 }; return wn++ === 0 ? reply("none", `\nNEEDS APPROVAL: ${line}`) : reply("none"); };
-      r = await runAgent("mail Ann", { noAuto: true, runId: warned ? "paystop00021" : "paystop00022", approve: async (q) => { details.push(q.detail); return "approved"; } }, weakRun, { openLease: L.open });
-      assert(details.length === 1 && details[0] === (warned ? `the agent stopped before this action. ${MONEY_WARNING}` : "the agent stopped before this action") && !r.payStop && !("payStop" in r.record) && L.endArg().keepTabs !== true,
-        warned ? "money named: the step is offered with a warning, and is no payment stop" : "money named: a step without money gets no warning");
+    // a line that names money is not offered and is a payment stop (also with nobody to ask, as from the terminal); a plain step is offered as ever
+    for (const [line, money] of [["click the final Submit button (total $160.00)", true], ["send the e-mail to Ann with the quote ($450 for the two days)", true], ["click Send on the draft to Bob", false]]) {
+      for (const withApprover of [true, false]) {
+        L = leaseRec(); const asks = []; let wn = 0;
+        const weakRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"done as far as allowed"}', usage: {}, total_cost_usd: 0 }; return wn++ === 0 ? reply("none", `\nNEEDS APPROVAL: ${line}`) : reply("none"); };
+        r = await runAgent("mail Ann", { noAuto: true, runId: `paystop1${money ? "m" : "p"}${withApprover ? "a" : "t"}${line.length}`, ...(withApprover ? { approve: async (q) => { asks.push(q); return "approved"; } } : {}) }, weakRun, { openLease: L.open });
+        if (money) assert(asks.length === 0 && r.payStop === true && r.record.payStop === true && L.endArg().keepTabs === true, `money named (${withApprover ? "messenger" : "terminal"}): "${line.slice(0, 40)}…" is not offered, and is a payment stop`);
+        else assert(asks.length === (withApprover ? 1 : 0) && (!withApprover || asks[0].detail === "the agent stopped before this action") && !r.payStop && !("payStop" in r.record) && L.endArg().keepTabs !== true, `money named (${withApprover ? "messenger" : "terminal"}): a step without money is offered as ever, and is no payment stop`);
+      }
     }
 
     // after a payment stop in an earlier rung, a later rung's ordinary approval is not asked, and the report says why

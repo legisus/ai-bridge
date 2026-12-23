@@ -197,14 +197,17 @@ has no buttons, a `/approve <id> yes` reply — before anything irreversible hap
 3. **Stop-before-send.** The agent is told to stop before any irreversible action
    the task did not already name and report `NEEDS APPROVAL: <what>`; you are
    asked, and on approval the same step is retried with the answer. A step
-   that reads like paying or moving money is the exception: it is not offered
-   for approval (a word filter, so every step approval also tells the agent
-   that it does not cover a payment). A step that only names money, such as an
-   e-mail with a price in it, is offered with a warning. The agent stops
-   before the final click and says so, and that click stays yours (the agent's
-   "never move money" rule, see the README). Once a conversation has stopped
-   before a payment, no step is offered for approval in it any more: start a
-   new conversation for other work.
+   that reads like paying or moving money, or that names money at all (an
+   amount, a booking, an order), is the exception: it is not offered for
+   approval. This is a word filter, wide on purpose: an e-mail with a price in
+   it is refused too, and every step approval also tells the agent that it
+   does not cover a payment. The agent stops before the final click and says
+   so, and that click stays yours (the agent's "never move money" rule, see
+   the README). Once a conversation has met such a step, or has stopped before
+   a payment, no step is offered for approval in it any more: the reply says
+   so, and `/sessions` shows `no approvals: payment stop`. Start a new
+   conversation for other work (`/new <name>`; in a bound chat `/stop`, then a
+   new message).
 
 Only the person who started the task can approve it. Approvals are single use
 and expire after 10 minutes; declined, expired, cancelled and daemon restarts

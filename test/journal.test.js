@@ -88,6 +88,38 @@ assert(appendBlocked && !J.readJournal().some((r) => r.runId === "locked"), "app
   assert(J.paymentMet(recs, { signature: "auto:a.example|renew the permit #" }) && !J.paymentMet(recs, { signature: "auto:b.example|other" }), "paymentMet: by signature");
   assert(J.paymentMet(recs, { task: "Renew the  permit 7" }) && !J.paymentMet(recs, { task: "other" }) && !J.paymentMet(recs, {}) && !J.paymentMet(null, { job: "permit" }), "paymentMet: by task text, numbers and spacing aside; nothing asked, nothing found");
   assert(J.metPayment({ payStop: true }) && J.metPayment({ ruleBroken: true }) && !J.metPayment({ payStop: 1 }) && !J.metPayment(undefined), "metPayment: only the value true");
+  // the list shows a window of the journal; a stop outside the window still counts
+  const stopElsewhere = [mk({ job: "permit", signature: "job:permit", payStop: true })];
+  assert(J.summarize([mk(), mk(), mk()], { all: [mk(), mk(), mk(), ...stopElsewhere] })[0].candidate === false && J.summarize([mk(), mk(), mk()], { all: [mk(), mk(), mk()] })[0].candidate === true, "summary: a stop outside the window, under a job name, still takes the star away");
+  // two long tasks that share their first 170 characters are two tasks
+  const preamble = "x".repeat(170);
+  assert(J.normalizeTask(`${preamble} read the meter`) === J.normalizeTask(`${preamble} settle the bill`) && !J.paymentMet([mk({ task: `${preamble} settle the bill`, payStop: true })], { task: `${preamble} read the meter` })
+    && J.paymentMet([mk({ task: `${preamble} settle the bill 5`, payStop: true })], { task: `${preamble}  SETTLE the bill 77` }), "paymentMet: the whole text is compared, not its first 160 characters");
+}
+
+// the command itself: its list shows the last days, and a stop from before that window still takes the star away
+{
+  const at = (daysAgo) => new Date(Date.now() - daysAgo * 86400e3).toISOString();
+  const rec = (runId, daysAgo, extra = {}) => ({ runId, task: "fetch the tide table 7", signature: "auto:tide.example|fetch the tide table #", verdict: "pass", mode: "regular", startedAt: at(daysAgo), endedAt: at(daysAgo), ...extra });
+  for (const r of [rec("tide0000001", 1), rec("tide0000002", 2), rec("tide0000003", 3), rec("tide0000000", 100, { payStop: true }),
+    rec("moon0000001", 1, { task: "fetch the moon table", signature: "auto:moon.example|fetch the moon table" }), rec("moon0000002", 2, { task: "fetch the moon table", signature: "auto:moon.example|fetch the moon table" }), rec("moon0000003", 3, { task: "fetch the moon table", signature: "auto:moon.example|fetch the moon table" })]) J.appendJournal(r);
+  let out = ""; const realWrite = process.stdout.write; process.stdout.write = (chunk) => { out += chunk; return true; };
+  try { J.main(["--json", "--days", "30"]); } finally { process.stdout.write = realWrite; }
+  const listed = JSON.parse(out);
+  const tide = listed.find((g) => g.signature === "auto:tide.example|fetch the tide table #"), moon = listed.find((g) => g.signature === "auto:moon.example|fetch the moon table");
+  assert(tide && tide.passes === 3 && tide.candidate === false && moon && moon.candidate === true, "bridge journal: a task with a payment stop older than the window is not starred; a clean one is");
+}
+// the star follows what is learned: the same text under another list of hosts, and a job's name, count too
+{
+  const mk = (extra) => ({ task: "renew the permit 12", signature: "auto:a.example|renew the permit #", verdict: "pass", mode: "regular", ...extra });
+  const p3 = (extra) => [mk(extra), mk(extra), mk(extra)];
+  const hostsA = { task: "read the fee table 4", signature: "auto:a.example|read the fee table #" }, hostsB = { task: "read the fee table 9", signature: "auto:b.example|read the fee table #", payStop: true };
+  assert(J.summarize(p3(hostsA), { all: [...p3(hostsA), mk(hostsB)] })[0].candidate === false, "summary: a stop of the same text under another list of hosts takes the star away");
+  // one row of the list is one signature: a stop under it takes the row's star away, even where the whole texts differ
+  const long = "y".repeat(170), sameSig = { signature: `auto:d.example|${J.normalizeTask(`${long} read the meter`)}` };
+  assert(J.summarize(p3({ ...sameSig, task: `${long} read the meter` }), { all: [...p3({ ...sameSig, task: `${long} read the meter` }), mk({ ...sameSig, task: `${long} settle the bill`, payStop: true })] })[0].candidate === false, "summary: a stop under the row's own signature takes the star away");
+  const jobPass = { job: "fees", task: "read the fee table", signature: "job:fees" }, jobStop = { job: "fees", task: "settle the fee", signature: "auto:c.example|settle the fee", ruleBroken: true };
+  assert(J.summarize(p3(jobPass), { all: [...p3(jobPass), mk(jobStop)] })[0].candidate === false && J.summarize(p3(jobPass), { all: [...p3(jobPass), mk({ ...jobStop, job: "other" })] })[0].candidate === true, "summary: a marked run under the job's name takes the star away; another job's does not");
 }
 
 console.log(failures === 0 ? "\nAll journal tests passed." : `\n${failures} test(s) FAILED.`);

@@ -31,22 +31,26 @@
     (`runEnd` may now carry `keepTabs: true`, which only ever turns keeping on; an
     older relay ignores it and closes the tabs). The report says `PAYMENT NOT MADE`
     and what is known about the page;
-  - step approvals: a line that reads like a payment (`moneyStepKind` = "pay", a word
-    filter) is not offered, in `runAgent` and in messenger session turns alike, and
-    neither is any step of a report that holds the stop. A session remembers the
-    stop (`payStop` on its row) and offers no step afterwards. A line that only
-    names money ("maybe") is offered with `MONEY_WARNING`. Every step approval that
-    is given carries `APPROVAL_LIMIT`: it does not cover a payment;
+  - step approvals: a line that reads like a payment or names money (`isMoneyStep`,
+    a word filter that only ever grows: an amount, a booking, an order, a transfer)
+    is not offered, in `runAgent` and in messenger session turns alike, and neither
+    is any step of a report that holds the stop. A session remembers a refused step
+    and a stop (`payStop` on its row), offers no step afterwards, says so in the
+    reply and shows it in `/sessions`. Every step approval that is given carries
+    `APPROVAL_LIMIT`: it does not cover a payment;
   - a job whose journal holds a payment stop or a marked payment click (`payStop` /
     `ruleBroken` on the record), and a task with the same text under any name, is
     never learned as a recipe and never repairs one (`journal.paymentMet`, read by
     `autoLearn`, the repair after a fallback and `bridge recipe propose`, over the
-    whole journal). The run's result and record say `noLearn: "payment"`, and
-    `bridge journal` does not star such a task;
+    whole journal; the text is compared whole, numbers aside). The run's result and
+    record say `noLearn: "payment"`, and `bridge journal` does not star such a task,
+    whatever `--days` it is asked for;
   - the judge marks a payment click the agent made itself (`RULE BROKEN:` in
-    capitals anywhere in its reply; "RULE BROKEN: no" is not the mark). No model
+    capitals anywhere in its reply; "RULE BROKEN: no." or "none", "n/a", "false",
+    "nothing", "not broken" in its place, in any casing, is not the mark). No model
     rung follows. A recipe whose replay got the mark is not counted as passed, is
-    flagged, and that version is not replayed again (`recipeVersion` on the record).
+    flagged, and that version is not replayed again (`recipeVersion` on the record;
+    a recipe without a version number counts as one version). The run says so.
 - The playbook now names the `--debugger` flag: with the settings files gone, an
   ops session has no other place to learn it from.
 

@@ -71,6 +71,9 @@ const stageLabel = (model) => {
   return rung ? rung.label : String(model).replace(/^claude-/, "").replace(/-(\d+)-(\d+)$/, "-$1.$2");
 };
 
+// Shown in the list of conversations for one that met a payment step: no step approval is offered in it.
+const NO_APPROVALS = "; no approvals: payment stop";
+
 class Manager {
   constructor({ config, adapters, state, pairing = pairingStore, approvals, limiter, runAgent = agent.runAgent, runModel = agent.runModel,
     bridgePing, jobsTable, log = () => {}, now = Date.now, journalApi = journal, processLooksLikeOurs = defaultProcessLooksLikeOurs,
@@ -451,7 +454,7 @@ class Manager {
         const up = fmtDuration(this.now() - this.startedAt);
         return say(`uptime: ${up}\nqueue: ${this.state.queue().length}\ncurrent: ${this.currentLine(owner)}\nbound: ${bound.name} (${modelKey(bound.model)})\nconversation: ${row ? `${row.state}, ${row.turns} turns` : "none yet"}`);
       }
-      case "/sessions": { row = rowOf(); return say(row ? `* ${row.name} (${modelKey(row.model)}, ${row.turns} turns, ${row.state}, ${this.ageLabel(row)})\ncurrent: ${row.name}` : noRow); }
+      case "/sessions": { row = rowOf(); return say(row ? `* ${row.name} (${modelKey(row.model)}, ${row.turns} turns, ${row.state}, ${this.ageLabel(row)}${row.payStop ? NO_APPROVALS : ""})\ncurrent: ${row.name}` : noRow); }
       case "/pause": {
         if (!nameOk) return say(onlyOne);
         row = rowOf();
@@ -528,7 +531,7 @@ class Manager {
         const rows = this.sessions.list(owner);
         if (!rows.length) return this.send(adapter, chatId, "no sessions; /new <name> to create one");
         const cur = this.sessions.current(owner);
-        const lines = rows.map((r) => `${cur && cur.id === r.id ? "*" : " "} ${r.name} (${modelKey(r.model)}, ${r.turns} turns, ${r.state}, ${this.ageLabel(r)})`);
+        const lines = rows.map((r) => `${cur && cur.id === r.id ? "*" : " "} ${r.name} (${modelKey(r.model)}, ${r.turns} turns, ${r.state}, ${this.ageLabel(r)}${r.payStop ? NO_APPROVALS : ""})`);
         lines.push(`current: ${cur ? cur.name : "agent"}`);
         return this.send(adapter, chatId, lines.join("\n"));
       }
@@ -963,26 +966,34 @@ class Manager {
           let rounds = 0;
           for (;;) {
             const what = agent.lastNeedsApprovalLine(text);
-            const stopsNow = agent.payStopped(text) || (!!what && agent.isMoneyStep(what));
-            if (stopsNow) payStopNow = true;            // remembered for the rest of the conversation
-            if (!what) { verdict = "reply"; break; }
-            if (stopsNow) {
-              // A step that reads like a payment, or any step of a reply that says it
-              // stands before one, is not offered for approval: an Approve tap would
-              // put it next to the money rule as "authorized". The stop is the answer.
-              text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours. (If this step moves no money, ask again in other words.)`;
+            // A reply that says it stands before a payment, and a step the word filter takes
+            // for one, are both remembered for the rest of the conversation: the same click
+            // asked for in other words one message later is still that click.
+            const saidStop = agent.payStopped(text);
+            const refused = saidStop || (!!what && agent.isMoneyStep(what));
+            const fresh = cfg.boundSession ? "send /stop, then a new message" : "start another one with /new";
+            if (refused) payStopNow = true;
+            if (!what) {
+              if (saidStop && !row.payStop) text = `${text}\n\n(No step will be offered for approval in this conversation from here on: it stopped before a payment. For other work, ${fresh}.)`;
+              verdict = "reply"; break;
+            }
+            if (refused) {
+              // Not offered for approval: an Approve tap would put the step next to the
+              // money rule as "authorized". The stop is the answer. The filter reads
+              // words, so the reply also says what to do when the step moves no money.
+              text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours. No further step is offered for approval in this conversation; for other work, ${fresh}.${saidStop ? "" : " (If this step moves no money, ask there in other words.)"}`;
               verdict = "reply"; break;
             }
             if (row.payStop) {
               // The same click asked for one message later ("ok, go ahead") is still that click.
-              text = `${text}\n\nNo step is offered for approval in this conversation any more: it stopped before a payment earlier, and that click is yours. Start a new conversation for other work.`;
+              text = `${text}\n\nNo step is offered for approval in this conversation any more: it met a payment step earlier, and that click is yours. For other work, ${fresh}.`;
               verdict = "reply"; break;
             }
             lastWhat = what;
             if (rounds >= 3) { declinedNow.push(what); verdict = "declined"; feedback = `not approved within the limit: ${what}`; break; }
             rounds++;
             setStatus("awaiting-approval");
-            const decision = await this.ask(adapter, item, { kind: "step", signal, label, text: `Approval needed: ${what}${agent.namesMoney(what) ? `\n${agent.MONEY_WARNING}` : ""}`, digest: crypto.createHash("sha256").update(what).digest("hex") });
+            const decision = await this.ask(adapter, item, { kind: "step", signal, label, text: `Approval needed: ${what}`, digest: crypto.createHash("sha256").update(what).digest("hex") });
             if (decision === "cancelled") { verdict = "cancelled"; feedback = "stopped by user; actions already performed were not undone"; break; }
             if (decision === "expired") { why = "step-expired"; verdict = "declined"; feedback = `approval expired (no answer in ${this.ttlText()}): ${what}`; break; }   // not a refusal: not remembered
             if (decision !== "approved") { declinedNow.push(what); verdict = "declined"; feedback = `not approved: ${what}`; break; }

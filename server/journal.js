@@ -89,10 +89,13 @@ function metPayment(r) { return !!r && (r.payStop === true || r.ruleBroken === t
 // Such a task is never turned into a recipe and never repairs one: a replay has no
 // model to stop it. Broad on purpose (the text is compared without its numbers).
 function paymentMet(records, { job, signature, task } = {}) {
-  const text = task ? normalizeTask(task) : null;
+  const text = task ? wholeText(task) : null;
   return (records || []).some((r) => metPayment(r) && (
-    (job && r.job === job) || (signature && r.signature === signature) || (text && normalizeTask(r.task) === text)));
+    (job && r.job === job) || (signature && r.signature === signature) || (text && wholeText(r.task) === text)));
 }
+// The whole text of a task, numbers and spacing aside (normalizeTask cuts at 160
+// characters, which would make two long tasks with one preamble the same).
+function wholeText(task) { return String(task || "").toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim(); }
 
 function signatureOf({ job, task, domains }) {
   if (job) return `job:${String(job).trim()}`;
@@ -139,7 +142,8 @@ function readJournal({ days } = {}) {
 }
 
 // Group runs by signature → stats. Pure: takes records, returns rows.
-function summarize(records, { minPasses = CANDIDATE_MIN_PASSES } = {}) {
+// `all`: the whole journal, when `records` is only a window of it: a task that ever met a payment is no candidate.
+function summarize(records, { minPasses = CANDIDATE_MIN_PASSES, all } = {}) {
   const groups = new Map();
   for (const r of records) {
     if (r.mode === "session") continue;   // conversation turns are not judged runs
@@ -151,7 +155,6 @@ function summarize(records, { minPasses = CANDIDATE_MIN_PASSES } = {}) {
     const g = groups.get(key);
     g.runs++;
     if (r.verdict === "pass") g.passes++;
-    if (metPayment(r)) g.metPayment = true;
     g.costUsd += Number(r.costUsd) || 0;
     g.inputTokens += Number(r.inputTokens) || 0;
     g.outputTokens += Number(r.outputTokens) || 0;
@@ -165,7 +168,7 @@ function summarize(records, { minPasses = CANDIDATE_MIN_PASSES } = {}) {
     passRate: g.runs ? g.passes / g.runs : 0,
     avgCostUsd: g.runs ? g.costUsd / g.runs : 0,
     avgTokens: g.runs ? Math.round((g.inputTokens + g.outputTokens) / g.runs) : 0,
-    candidate: g.passes >= minPasses && !g.metPayment,   // a task that met a payment is never learned
+    candidate: g.passes >= minPasses && !paymentMet(all || records, { job: g.job, signature: g.signature, task: g.example }),   // never learned
   }));
   // Most expensive repeated work first.
   rows.sort((a, b) => (b.candidate - a.candidate) || (b.costUsd - a.costUsd) || (b.runs - a.runs));
@@ -220,7 +223,7 @@ function main(argv) {
   }
   let records = readJournal({ days: opts.days });
   if (opts.job) records = records.filter((r) => r.job === opts.job);
-  const rows = summarize(records);
+  const rows = summarize(records, { all: readJournal({}) });
   process.stdout.write((opts.json ? JSON.stringify(rows, null, 2) : formatReport(rows, { days: opts.days })) + "\n");
 }
 

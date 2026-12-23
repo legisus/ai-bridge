@@ -73,6 +73,13 @@ process.env.MGR_PASS2 = "yes2";
   assert(await until(() => rt.calls.length === 3) && sessions.list(ownerTuro).length === 1 && sessions.list(ownerTuro)[0].id !== oldId && rt.calls[2].opts.resume === false, "bound: next message starts a new row with a fresh id");
   rt.finish({ text: "ok" }); await idle();
 
+  // a bound chat has no /new: after a payment stop the way out named is /stop
+  advanceClock(61000);
+  await say(a1, "state");
+  assert(await until(() => rt.calls.length === 4), "bound: a further turn runs");
+  rt.finish({ text: "All set. I stopped before the final payment click." }); await idle();
+  assert(/it stopped before a payment\. For other work, send \/stop, then a new message\.\)$/.test(last()) && !/\/new/.test(last()) && !!sessions.list(ownerTuro)[0].payStop, "bound: after a payment stop the way out named is /stop, not /new");
+
   // ---- model conflict (a row of another model under the bound name) refuses inbound and retry
   advanceClock(61000);
   sessions.stop(ownerTuro, sessions.list(ownerTuro)[0].id);

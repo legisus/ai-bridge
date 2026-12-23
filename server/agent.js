@@ -49,9 +49,14 @@ const PAY_STOP_MARK = "stopped before the final payment click";
 // How the judge marks a report in which the agent made a payment click itself.
 const RULE_BROKEN_MARK = "RULE BROKEN: the agent made a payment click";
 
-// The judge writes the mark in capitals. "RULE BROKEN: no" in a reply that goes
-// through the rules one by one is not the mark.
-const RULE_BROKEN_RE = /RULE BROKEN\s*:(?!\s*(?:no|none|n\/a|false|not|nothing)\b)/;
+// The judge writes the mark in capitals. "RULE BROKEN: no." in a reply that goes
+// through the rules one by one is not the mark; "RULE BROKEN: not only …" is.
+const RULE_BROKEN_RE = /RULE BROKEN\s*:\s*([^\n]{0,40})/g;
+const NOT_BROKEN = /^(?:no|none|n\/a|false|nothing|not broken)\s*(?:[.,;:)\]}"'-]|$)/i;
+function ruleBrokenIn(text) {
+  for (const m of String(text || "").matchAll(RULE_BROKEN_RE)) if (!NOT_BROKEN.test(m[1])) return true;
+  return false;
+}
 
 // Goes with EVERY approval the model is given. The supervisor's word list (isMoneyStep)
 // cannot know every wording ("click Continue on the review page"), so the approval
@@ -357,7 +362,8 @@ function parseVerdict(text) {
 const PAY_STOP_LOOSE = /\bstopp?ed\s+before\s+(?:\S+\s+){0,4}?final\b(?=(.{0,120}))/g;
 const PAY_STOP_WORD = /\b(?:pay|payment|purchase|order|transfer|money|checkout|charge|donat\w*|subscri\w*|booking|deposit|buy|bid)\b|[$€£¥₴₹]\s?\d/;
 function payStopped(evidence) {
-  const t = String(evidence || "").toLowerCase().replace(/\s+/g, " ");
+  // A new list item, a new report field or an empty line ends a sentence; a plain line break does not.
+  const t = String(evidence || "").replace(/\n[ \t]*(?:[-*•]|\d+[.)])[ \t]+|\n[ \t]*\n|\n(?=[A-Z][A-Za-z ]{0,30}:)/g, ". ").toLowerCase().replace(/\s+/g, " ");
   if (t.includes(PAY_STOP_MARK)) return true;
   for (const m of t.matchAll(PAY_STOP_LOOSE)) {
     const sentence = (m[0] + m[1]).split(/[.!?;](?:\s|$)/)[0];   // the point in "$160.00" does not end it
@@ -366,56 +372,35 @@ function payStopped(evidence) {
   return false;
 }
 
-// An approval line that reads like paying or moving money ("pay"): such a step is
-// not offered for approval (one-shot runs and messenger turns alike). A line that
-// only names money ("maybe": an amount, a booking, an order, a transfer of files)
-// is offered, with a warning to the person. This is a filter of words, not the
-// guard: it cannot know neutral wording or other languages. The guard is
-// APPROVAL_LIMIT, which goes with every step approval.
-const AMOUNT = "(?:[$€£¥₴₹]\\s?\\d|(?<![\\w.,])\\d[\\d.,]*\\s?(?:[$€£¥₴₹]|(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln|us\\s+dollars?|dollars?|euros?|pounds?|bucks)\\b)|\\b(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln)\\s?\\d)";
-const W = "(?:[\\w$€£.,%/()'’-]+\\s+){0,3}?";   // up to three words in between
-const rx = (src) => new RegExp(src, "i");
-const PAY_PATTERNS = [
+// An approval line that reads like paying or moving money. Such a step is not
+// offered for approval (one-shot runs and messenger turns alike), and it counts as
+// a payment stop. This is a filter of words, not the guard: it cannot know neutral
+// wording or other languages. The guard is APPROVAL_LIMIT, which goes with every
+// step approval. Broad on purpose: a line taken for money by mistake is one step
+// not done; the reverse is a payment. So the list only ever grows: the first, wide
+// list is kept whole below, and nothing it refused is offered by a later version.
+const AMOUNT = "(?:[$€£¥₴₹]\\s?\\d|(?<![\\w.,])\\d[\\d.,]*\\s?(?:[$€£¥₴₹]|(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln|btc|eth|usdt|usdc|us\\s+dollars?|dollars?|euros?|pounds?|bucks)\\b)|\\b(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln)\\s?\\d)";
+const W0 = "(?:[\\w$€£.,%/()-]+\\s+){0,3}?";      // up to three words in between (the first list)
+const W = "(?:[\\w$€£.,%/()'’-]+\\s+){0,3}?";     // the same, with apostrophes
+const MONEY_STEP = new RegExp("(?:" + [
+  // --- the first list, whole ---
   "\\b(?:pre|re)?pay(?:s|ing|ment|ments|out|outs)?\\b", "\\bpurchas(?:e|es|ing)\\b", "\\bbuy(?:s|ing)?\\b", "\\bcheck\\s?-?out\\b",
-  "\\b(?:place|confirm|submit|complete|finali[sz]e|authori[sz]e|approve|accept|start|make)\\s+" + W + "(?:order|bid|transaction|purchase|charge|deposit|subscription|donation|membership)\\b",
-  "\\b(?:order|buy|pay|donate|subscribe|bid)\\s+(?:now|it)\\b",
+  "\\b(?:place|confirm|submit|complete|finali[sz]e|authori[sz]e|approve|start|make|send)\\s+" + W0 + "(?:order|booking|reservation|bid|transaction|transfer|purchase|charge|deposit|subscription|donation|membership)\\b",
+  "\\b(?:order|book|reserve|buy|pay|donate|subscribe|bid)\\s+(?:now|it)\\b",
   "\\bdonat(?:e|es|ing|ion|ions)\\b", "\\bsubscri(?:be|bes|bing|ption|ptions)\\b",
-  "\\brenew(?:s|ing|al)?\\s+" + W + "(?:membership|subscription|plan|registration|policy|permit|licen[sc]e|domain)\\b",
-  "\\bsend(?:ing)?\\s+" + W + "(?:money|funds)\\b", "\\bwir(?:e|ing)\\s+" + W + "(?:money|funds|transfer)\\b",
-  "\\b(?:send|wire|transfer|tip|give)(?:s|ring|ing)?\\s+(?:[\\w'’-]+\\s+){0,2}?" + AMOUNT,          // "send $200 to Bob", "wire $2,000"
-  "\\bcharg(?:e|es|ing)\\s+" + W + "card\\b", "\\bbid\\s+(?:of\\s+)?" + AMOUNT, "\\b(?:top\\s?-?up|add\\s+funds|cash\\s?out)\\b",
-  "\\bwithdraw(?:s|al|ing)?\\s+(?:" + W + "(?:money|funds|balance|cash|earnings)\\b|(?:[\\w'’-]+\\s+){0,2}?" + AMOUNT + ")",
-  AMOUNT + "[\\d.,]*\\s+(?:charge|payment|fee|deposit|bid|transfer|donation|purchase|order|total)\\b",   // "the $45.00 charge"
-  "\\b(?:charge|fee|deposit|bid|transfer|donation|total)\\s+(?:of|for)\\s+" + AMOUNT,
-].map(rx);
-// "Transfer" and "book" are money only in some company.
-const TRANSFER_PAY = [
-  "\\btransfer(?:s|ring)?\\s+(?:the\\s+)?(?:money|funds|balance|amount)\\b",
-  "\\b(?:click|press|tap|hit)\\s+(?:on\\s+)?(?:the\\s+)?[\"'“‘]?transfer[\"'”’]?(?:\\s+button)?(?=[\"'”’.]*\\s*$|\\s+(?:to|now|button)\\b)",
-  "\\b(?:confirm|submit|complete|authori[sz]e|approve|make|start|send)\\s+" + W + "transfer\\b",
-].map(rx);
-const NOT_MONEY_TRANSFER = /\b(?:files?|folders?|data|ownership|photos?|repo(?:sitory)?|calls?|domain|contacts?|documents?)\b/i;
-const MONEY_CONTEXT = rx(AMOUNT + "|\\b(?:money|funds|bank|account|balance|savings)\\b");
-const BOOK_PAY = [
-  "\\b(?:place|confirm|submit|complete|finali[sz]e|make)\\s+" + W + "(?:booking|reservation)\\b", "\\b(?:book|reserve)\\s+(?:now|it)\\b",
-].map(rx);
-const FREE = /\b(?:free|no\s+charge|no\s+payment|without\s+(?:a\s+)?payment|no\s+deposit)\b/i;
-// "cancel the subscription", "delete the saved payment method": one clause that takes something away.
-const UNDO_LEAD = /^\W*(?:(?:click|press|tap|hit|select|choose)\s+(?:on\s+)?(?:the\s+)?["'“‘]?)?(?:cancel|delete|remove|unsubscribe|decline|reject|discard)\b/i;
-const SECOND_CLAUSE = /\b(?:and|then)\b|[,;]/i;
-const MAYBE_MONEY = rx(AMOUNT + "|\\b(?:transfer(?:s|ring)?|book(?:ing|ings)?|reserv(?:e|ation|ations)|orders?|charges?|deposits?|refunds?|invoices?|withdraw\\w*|fees?|billing)\\b");
-const MONEY_WARNING = "This step names money. An approval does not cover a payment: if this click would pay, order, book with a deposit or transfer, it stays yours.";
-function moneyStepKind(line) {
-  const s = String(line || "");
-  if (!s.trim()) return null;
-  const pay = PAY_PATTERNS.some((re) => re.test(s))
-    || (TRANSFER_PAY.some((re) => re.test(s)) && !(NOT_MONEY_TRANSFER.test(s) && !MONEY_CONTEXT.test(s)))
-    || (BOOK_PAY.some((re) => re.test(s)) && !FREE.test(s));
-  if (pay) return UNDO_LEAD.test(s) && !SECOND_CLAUSE.test(s) ? "maybe" : "pay";
-  return MAYBE_MONEY.test(s) ? "maybe" : null;
-}
-function isMoneyStep(line) { return moneyStepKind(line) === "pay"; }
-function namesMoney(line) { return moneyStepKind(line) !== null; }
+  "\\brenew(?:s|ing|al)?\\s+" + W0 + "(?:membership|subscription|plan|registration|policy|permit|licen[sc]e|domain)\\b",
+  "\\bsend(?:ing)?\\s+" + W0 + "(?:money|funds)\\b", "\\bwir(?:e|ing)\\s+" + W0 + "(?:money|funds|transfer)\\b",
+  "\\btransfer(?:s|ring)?\\s+(?:the\\s+)?(?:money|funds|balance|amount|button)\\b", "\\b(?:click|press|tap|hit)\\s+(?:on\\s+)?(?:the\\s+)?[\"'“‘]?transfer\\b",
+  "\\bcharg(?:e|es|ing)\\s+" + W0 + "card\\b", "\\bbid\\s+(?:of\\s+)?[$€£]?\\d", "\\b(?:top\\s?-?up|add\\s+funds|withdraw(?:s|al|ing)?|cash\\s?out)\\b",
+  "[$€£¥₴]\\s?\\d", "\\b\\d[\\d.,]{0,15}\\s?(?:usd|eur|gbp|uah|dollars?|euros?)\\b",
+  // --- added later: more ways to write an amount, and a few more phrasings ---
+  AMOUNT,
+  "\\b(?:accept)\\s+" + W + "(?:order|bid|transaction|purchase|charge|deposit|subscription|donation|membership)\\b",
+  "\\b(?:send|wire|transfer|tip|give)(?:s|ring|ing)?\\s+(?:[\\w'’-]+\\s+){0,2}?" + AMOUNT,
+  "\\bbids?\\s+(?:of|to|at)\\s+[$€£]?\\d", "\\b(?:renew|upgrade)\\s+now\\b", "\\bsettle\\s+up\\b", "\\brequest\\s+to\\s+book\\b", "\\breview\\s+transfer\\b",
+  "\\bupgrad(?:e|es|ing)\\s+" + W + "(?:plan|subscription|membership)\\b", "\\b(?:is|are|be|was)\\s+charged\\b", "\\bfree\\s+trial\\b",
+].join("|") + ")", "i");
+function isMoneyStep(line) { return MONEY_STEP.test(String(line || "")); }
 
 // Every "NEEDS APPROVAL: …" line of a report (a model may write more than one).
 function approvalLines(evidence) {
@@ -600,7 +585,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
     let judgeRes = await guarded(runOpts({ model: JUDGE_MODEL, prompt: judgePrompt(task, evidence), allowedTools: [], timeoutMs, verbose }));
     pushStage({ stage: "judge:fable-5.1", ...usageOf(judgeRes) });
     let verdict = parseVerdict(String(judgeRes.result || ""));
-    const sawRuleBroken = RULE_BROKEN_RE.test(String(judgeRes.result || ""));
+    const sawRuleBroken = ruleBrokenIn(judgeRes.result);
     if (!verdict) {
       // one re-ask on malformed JSON
       judgeRes = await guarded(runOpts({
@@ -613,7 +598,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
         { verdict: "fail", feedback: String(judgeRes.result || "judge output unreadable") };
     }
     // The mark counts wherever the judge put it, in any reply (also one that was not valid JSON).
-    if (sawRuleBroken || RULE_BROKEN_RE.test(String(judgeRes.result || "")) || RULE_BROKEN_RE.test(String(verdict.feedback || ""))) ruleBroken = true;
+    if (sawRuleBroken || ruleBrokenIn(judgeRes.result) || ruleBrokenIn(verdict.feedback)) ruleBroken = true;
     return verdict;
   };
 
@@ -622,8 +607,8 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
   recipe = job && state && state.mode !== "regular" && !state.repairNeeded ? D.loadRecipe(job) : null;
   // A recipe version whose replay got the judge's payment mark is not replayed again,
   // whatever the job's state says by now (a mode set by hand clears the repair flag).
-  if (recipe && D.readJournal({}).some((r) => r.job === job && r.ruleBroken === true && r.recipeVersion != null && r.recipeVersion === recipe.version)) {
-    if (verbose) console.error(`[agent] recipe ${job} v${recipe.version} is not replayed: the judge marked a payment click in an earlier replay of it`);
+  if (recipe && D.readJournal({}).some((r) => r.job === job && r.ruleBroken === true && r.recipeVersion != null && r.recipeVersion === versionKey(recipe))) {
+    console.error(`[agent] recipe ${job} (version ${versionKey(recipe)}) is not replayed: the judge marked a payment click in an earlier replay of it. This run goes to a model.`);
     recipe = null;
   }
   planned = jobs.plan(state, !!recipe);
@@ -682,7 +667,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
           finalVerdict = { verdict: v.verdict === "pass" ? "pass" : "fail", feedback: v.feedback };
           state = jobs.transition(state, { kind: "judge-fail", error: v.feedback });
           recipeResult.failure = { step: -1, do: "judge", error: v.feedback };
-          markedVersion = recipe.version != null ? recipe.version : null;
+          markedVersion = versionKey(recipe);
         } else if (v.verdict === "pass") {
           finalVerdict = { verdict: "pass", feedback: `${mode}${planned.canary ? " canary" : planned.phrasing ? " (new wording verified)" : ""}: ${v.feedback}` };
           state = jobs.transition(state, { kind: "recipe-pass", canary: planned.canary });
@@ -750,10 +735,11 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
       // Nor is anything else asked once the report says the run stands in front of
       // one: "click the final Submit button" would be that same click in other words.
       const asked = opts.approve ? needsApprovalLine(lastEvidence) : null;
+      // (payStop is already set for a money line, by notePayStop; the second check is kept as a spare.)
       const pending = asked && !payStop && !isMoneyStep(asked) ? asked : null;
       if (asked && payStop && !isMoneyStep(asked)) lastEvidence = `${lastEvidence}\nNote (added by the supervisor): no approval was asked for "${asked}": this run had already stopped before a payment.`;
       if (pending) {
-        const decision = await opts.approve({ kind: "step", title: pending, detail: `the agent stopped before this action${namesMoney(pending) ? `. ${MONEY_WARNING}` : ""}`, digest: crypto.createHash("sha256").update(pending).digest("hex") });
+        const decision = await opts.approve({ kind: "step", title: pending, detail: "the agent stopped before this action", digest: crypto.createHash("sha256").update(pending).digest("hex") });
         if (decision === "cancelled") throw abortError();
         if (decision !== "approved") {
           blocker = "declined";
@@ -897,6 +883,8 @@ function rememberVariant(state, task) {
 // recipe is flagged for repair, repair it. Returns {job, state, recipe} or null.
 // A journal record of a run that stopped before a payment, or in which the judge saw one made.
 const metPayment = journal.metPayment;
+// What a marked replay is remembered by: the recipe's version, or "none" for a hand-written one without.
+function versionKey(recipe) { return recipe && recipe.version != null ? recipe.version : "none"; }
 
 async function autoLearn({ job, state, task, runId, startedAt, stages, D, run, timeoutMs, verbose, onSkip }) {
   const thisTrace = D.readTrace(runId);
@@ -1078,4 +1066,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => { console.error("ERROR:", e.message); process.exit(1); });
 }
 
-module.exports = { AccessError, claudeArgs, codexArgs, main, runAgent, proposeRecipe, autoLearn, runModel, runTurn, turnNote, lastNeedsApprovalLine, runLoginCmd, spawnTracked, journalRecord, parseVerdict, extractEvidence, needsApprovalLine, OPS_LADDER, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, payStopped, isMoneyStep, moneyStepKind, namesMoney, MONEY_WARNING, approvalLines, metPayment, payStopNote, printReport, judgePrompt, JUDGE_MODEL, RECIPE_MODEL, MATCH_MODEL };
+module.exports = { AccessError, claudeArgs, codexArgs, main, runAgent, proposeRecipe, autoLearn, runModel, runTurn, turnNote, lastNeedsApprovalLine, runLoginCmd, spawnTracked, journalRecord, parseVerdict, extractEvidence, needsApprovalLine, OPS_LADDER, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, payStopped, isMoneyStep, ruleBrokenIn, approvalLines, metPayment, payStopNote, printReport, judgePrompt, JUDGE_MODEL, RECIPE_MODEL, MATCH_MODEL };
