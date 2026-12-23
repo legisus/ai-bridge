@@ -1068,7 +1068,8 @@ function mockRun(judgeVerdicts) {
       "click the final Submit button (total $160.00)", "click Complete to finish; $89.99 will be charged to the Visa ending 4242", "click Book now to reserve the room (free cancellation until Friday)",
       "click Transfer on the review page", "click Withdraw", "click Send order", "enter a bid of 5200 and click Submit", "click Bid 250", "click Send transaction", "click Send bid",
       "raise the bid to 5,300 and confirm", "click Renew now", "click Settle up", "click Request to book", "click Submit on the \"Review transfer\" page", "click Upgrade plan",
-      "click Start free trial (the card on file is charged after 7 days)", "click Send 0.5 ETH"]) {
+      "click Start free trial (the card on file is charged after 7 days)", "click Send 0.5 ETH",
+      "confirm Ann's order", "place the customer’s order", "renew Ann's membership", "send Bob's money back", "charge the customer's card", "submit today's transfer", "make Ann's booking"]) {
       assert(isMoneyStep(line), `money step (the list only grows): "${line}" is not offered`);
     }
     // A line that only names money is refused too, on purpose: the filter cannot tell it from a payment.

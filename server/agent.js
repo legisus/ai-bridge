@@ -380,8 +380,8 @@ function payStopped(evidence) {
 // not done; the reverse is a payment. So the list only ever grows: the first, wide
 // list is kept whole below, and nothing it refused is offered by a later version.
 const AMOUNT = "(?:[$€£¥₴₹]\\s?\\d|(?<![\\w.,])\\d[\\d.,]*\\s?(?:[$€£¥₴₹]|(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln|btc|eth|usdt|usdc|us\\s+dollars?|dollars?|euros?|pounds?|bucks)\\b)|\\b(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln)\\s?\\d)";
-const W0 = "(?:[\\w$€£.,%/()-]+\\s+){0,3}?";      // up to three words in between (the first list)
-const W = "(?:[\\w$€£.,%/()'’-]+\\s+){0,3}?";     // the same, with apostrophes
+const W = "(?:[\\w$€£.,%/()'’-]+\\s+){0,3}?";     // up to three words in between ("confirm Ann's order")
+const W0 = W;                                      // the first list had no apostrophe here; the wider form holds it whole
 const MONEY_STEP = new RegExp("(?:" + [
   // --- the first list, whole ---
   "\\b(?:pre|re)?pay(?:s|ing|ment|ments|out|outs)?\\b", "\\bpurchas(?:e|es|ing)\\b", "\\bbuy(?:s|ing)?\\b", "\\bcheck\\s?-?out\\b",
