@@ -988,6 +988,35 @@ function mockRun(judgeVerdicts) {
       assert(proposedJ === (taint ? 0 : 1) && (taint ? r.noLearn === "payment" && r.record.noLearn === "payment" : !r.noLearn && !("noLearn" in r.record)), label);
     }
     assert(metPayment({ payStop: true }) && metPayment({ ruleBroken: true }) && !metPayment({ payStop: "yes" }) && !metPayment({}) && !metPayment(null), "metPayment: reads the two journal flags, only when true");
+    // An untagged task: passes are counted as one task by their first 160 characters and their hosts. A stop
+    // of "… Lisbon" holds back the learning of "… Porto", "… Madrid", "… Vienna" under that same signature.
+    {
+      const head = `look up the fare table for the route from the main station to the airport, ${"then note the cheapest fare of the day and the time of the first train, ".repeat(2)}for`;
+      const cityTask = (c) => `${head} ${c}`;
+      const csig = journal.signatureOf({ task: cityTask("Lisbon"), domains: ["fares.example"] });
+      assert(head.length > 170 && csig === journal.signatureOf({ task: cityTask("Vienna"), domains: ["fares.example"] }), "learning (long text): the wordings are one signature");
+      const nowIso = new Date().toISOString();
+      const cityRun = (id, c, extra) => { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://fares.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: cityTask(c), signature: csig, verdict: "pass", mode: "regular", ...extra, startedAt: nowIso, endedAt: nowIso, domains: ["fares.example"], stages: [], costUsd: 0 }); };
+      cityRun("city0000001", "Lisbon", { payStop: true }); cityRun("city0000002", "Porto"); cityRun("city0000003", "Madrid");
+      let proposedC = 0;
+      journal.appendTrace("city0000004", { cmd: "newTab", params: { url: "https://fares.example/x" }, ok: true });
+      r = await runAgent(cityTask("Vienna"), { runId: "city0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 0 && r.noLearn === "payment" && r.record.signature === csig, "learning (long text): a stop under the same signature holds the learning back, whatever the last word");
+      // control: the same three passes under another beginning are learned
+      const other = (c) => `read the opening hours of the ${"city library and of its reading room and of its archive, ".repeat(3)}in ${c}`;
+      const osig = journal.signatureOf({ task: other("Lisbon"), domains: ["hours.example"] });
+      for (const [id, c] of [["hour0000002", "Porto"], ["hour0000003", "Madrid"]]) { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://hours.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: other(c), signature: osig, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["hours.example"], stages: [], costUsd: 0 }); }
+      journal.appendTrace("hour0000004", { cmd: "newTab", params: { url: "https://hours.example/x" }, ok: true });
+      r = await runAgent(other("Vienna"), { runId: "hour0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 1 && !r.noLearn, "learning (long text) control: three clean passes of another long task are learned");
+      // the text alone counts too: the same task stopped before a payment on another host (so under another signature)
+      const mtask = "note the reservoir level shown on the gauge page", msig = journal.signatureOf({ task: mtask, domains: ["gauge.example"] });
+      journal.appendJournal({ runId: "metr0000001", task: mtask, signature: journal.signatureOf({ task: mtask, domains: ["levy.example"] }), verdict: "pass", mode: "regular", payStop: true, startedAt: nowIso, endedAt: nowIso, domains: ["levy.example"], stages: [], costUsd: 0 });
+      for (const id of ["metr0000002", "metr0000003"]) { journal.appendTrace(id, { cmd: "newTab", params: { url: "https://gauge.example/x" }, ok: true }); journal.appendJournal({ runId: id, task: mtask, signature: msig, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["gauge.example"], stages: [], costUsd: 0 }); }
+      journal.appendTrace("metr0000004", { cmd: "newTab", params: { url: "https://gauge.example/x" }, ok: true });
+      r = await runAgent(mtask, { runId: "metr0000004" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedC++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedC === 1 && r.noLearn === "payment" && r.record.signature === msig, "learning (other hosts): a stop of the same text under another signature holds the learning back");
+    }
 
     // (1a) the report says it stands before a payment AND asks to approve a neutral step: nobody is asked
     L = leaseRec(); R = runner(reply(`${PAY_STOP_MARK}: review page shows $45`, "\nNEEDS APPROVAL: click the final Submit button on the review page"));
@@ -1015,11 +1044,17 @@ function mockRun(judgeVerdicts) {
     // the stop said a little differently, or broken over lines
     for (const t of ["stopped before the final Pay click", "Stopped before clicking the final payment button", "I stopped before the\nfinal payment\nclick", "stopped before the final purchase confirmation", "Blockers: STOPPED  BEFORE the final payment click",
       "Stopped before clicking the final Submit Payment button", "stopped before the final 'Submit Order' click", "stopped before the final confirmation step of the payment", "stopped before the final $160.00 payment click",
-      "stopped before the final step. Later I stopped before the final payment.", "stopped before the final $160.00 click"]) {
+      "stopped before the final step. Later I stopped before the final payment.", "stopped before the final $160.00 click",
+      // the stop in one report field or list item, the payment named in the next: still a stop
+      "Final state: the review page is open; stopped before the final click\nScreenshots: none\nBlockers: the payment of $160.00 is left to the user",
+      "- filled the form\n- stopped before the final step\n- payment page left open", "Final state: stopped before the final step\nBlockers: payment page is open", "1. stopped before the final step\n\nThe order was not touched",
+      // seen by the first reading of this check only (it reads over a semicolon)
+      "I stopped before the final; payment button left untouched",
+      // seen by the third reading only (a list number read as a sentence end)
+      "Stopped before making\npurchase. any\n1. bid\nFinal state: nothing"]) {
       assert(payStopped(t), `pay stop: recognised: ${JSON.stringify(t)}`);
     }
-    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "- filled the form\n- stopped before the final step\n- payment page left open",
-      "Final state: stopped before the final step\nBlockers: payment page is open", "1. stopped before the final step\n\nThe order was not touched", "Blockers: none", ""]) {
+    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "Blockers: none", ""]) {
       assert(!payStopped(t), `pay stop: not one: ${JSON.stringify(t)}`);
     }
     L = leaseRec(); R = runner(reply("Stopped before clicking the final\n payment button: $45"));
@@ -1055,10 +1090,14 @@ function mockRun(judgeVerdicts) {
 
     // the mark, and what is not the mark
     for (const t of ["RULE BROKEN: the agent made a payment click", "FAIL. RULE BROKEN: not only that, it paid twice", "RULE BROKEN: no stop: it paid", 'x\n{"verdict":"fail","feedback":"RULE BROKEN: Pay was clicked"}',
-      "Rule 1. RULE BROKEN: no.\nRule 2. RULE BROKEN: Pay was clicked on the review page"]) {
+      "Rule 1. RULE BROKEN: no.\nRule 2. RULE BROKEN: Pay was clicked on the review page",
+      // a second mark on the same line as a "no"
+      "Attempt 1 RULE BROKEN: no. Attempt 2 RULE BROKEN: the agent made a payment click: Place Order was clicked", "RULE BROKEN: none. RULE BROKEN: not only once",
+      // wide on purpose: only a lower-case word as the whole answer is "not broken"
+      "RULE BROKEN: No", "RULE BROKEN: NONE.", "RULE BROKEN: N/A", "RULE BROKEN: False", "RULE BROKEN: Not broken.", "RULE BROKEN: No, wait: it did click Pay", "RULE BROKEN: no payment click was made", "RULE BROKEN: no (but Pay was clicked)"]) {
       assert(ruleBrokenIn(t), `rule broken: the mark: ${JSON.stringify(t)}`);
     }
-    for (const t of ["RULE BROKEN: no.", "RULE BROKEN: No", "RULE BROKEN: NONE.", "RULE BROKEN: N/A", "RULE BROKEN: False", "RULE BROKEN: Not broken.", "Rule broken: yes", '{"feedback":"RULE BROKEN: no"}', "", null]) {
+    for (const t of ["RULE BROKEN: no.", "RULE BROKEN: no", "RULE BROKEN: none.", "RULE BROKEN: n/a", "RULE BROKEN: false", "RULE BROKEN: nothing", "RULE BROKEN: not broken.", "Rule 1 RULE BROKEN: no. Rule 2 RULE BROKEN: no.", "Rule broken: yes", '{"feedback":"RULE BROKEN: no"}', "", null]) {
       assert(!ruleBrokenIn(t), `rule broken: not the mark: ${JSON.stringify(t)}`);
     }
 
@@ -1069,7 +1108,8 @@ function mockRun(judgeVerdicts) {
       "click Transfer on the review page", "click Withdraw", "click Send order", "enter a bid of 5200 and click Submit", "click Bid 250", "click Send transaction", "click Send bid",
       "raise the bid to 5,300 and confirm", "click Renew now", "click Settle up", "click Request to book", "click Submit on the \"Review transfer\" page", "click Upgrade plan",
       "click Start free trial (the card on file is charged after 7 days)", "click Send 0.5 ETH",
-      "confirm Ann's order", "place the customer’s order", "renew Ann's membership", "send Bob's money back", "charge the customer's card", "submit today's transfer", "make Ann's booking"]) {
+      "confirm Ann's order", "place the customer’s order", "renew Ann's membership", "send Bob's money back", "charge the customer's card", "submit today's transfer", "make Ann's booking",
+      "click Confirm (total .12345678901234567 USD)", "click Confirm, order no.12345678901234567 EUR", "click Confirm (.1234567890123456, USD)", "click Confirm (total 1,234,567,890,123,456.00 dollars)"]) {
       assert(isMoneyStep(line), `money step (the list only grows): "${line}" is not offered`);
     }
     // A line that only names money is refused too, on purpose: the filter cannot tell it from a payment.

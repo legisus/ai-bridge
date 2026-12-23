@@ -88,14 +88,14 @@ function metPayment(r) { return !!r && (r.payStop === true || r.ruleBroken === t
 // Did any run of this job, of this signature or with this task text meet a payment?
 // Such a task is never turned into a recipe and never repairs one: a replay has no
 // model to stop it. Broad on purpose (the text is compared without its numbers).
+// The text is compared as learning compares it: its first 160 characters, numbers
+// aside (normalizeTask). So two long tasks with one beginning count as one task
+// here, as they do when passes are counted. Wide on purpose.
 function paymentMet(records, { job, signature, task } = {}) {
-  const text = task ? wholeText(task) : null;
+  const text = task ? normalizeTask(task) : null;
   return (records || []).some((r) => metPayment(r) && (
-    (job && r.job === job) || (signature && r.signature === signature) || (text && wholeText(r.task) === text)));
+    (job && r.job === job) || (signature && r.signature === signature) || (text && normalizeTask(r.task) === text)));
 }
-// The whole text of a task, numbers and spacing aside (normalizeTask cuts at 160
-// characters, which would make two long tasks with one preamble the same).
-function wholeText(task) { return String(task || "").toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim(); }
 
 function signatureOf({ job, task, domains }) {
   if (job) return `job:${String(job).trim()}`;

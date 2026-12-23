@@ -91,10 +91,13 @@ assert(appendBlocked && !J.readJournal().some((r) => r.runId === "locked"), "app
   // the list shows a window of the journal; a stop outside the window still counts
   const stopElsewhere = [mk({ job: "permit", signature: "job:permit", payStop: true })];
   assert(J.summarize([mk(), mk(), mk()], { all: [mk(), mk(), mk(), ...stopElsewhere] })[0].candidate === false && J.summarize([mk(), mk(), mk()], { all: [mk(), mk(), mk()] })[0].candidate === true, "summary: a stop outside the window, under a job name, still takes the star away");
-  // two long tasks that share their first 170 characters are two tasks
+  // The text is compared as learning compares it: by its first 160 characters, numbers aside.
+  // Two long tasks with one beginning are one task for learning, so a stop of one holds the other back too.
   const preamble = "x".repeat(170);
-  assert(J.normalizeTask(`${preamble} read the meter`) === J.normalizeTask(`${preamble} settle the bill`) && !J.paymentMet([mk({ task: `${preamble} settle the bill`, payStop: true })], { task: `${preamble} read the meter` })
-    && J.paymentMet([mk({ task: `${preamble} settle the bill 5`, payStop: true })], { task: `${preamble}  SETTLE the bill 77` }), "paymentMet: the whole text is compared, not its first 160 characters");
+  assert(J.normalizeTask(`${preamble} read the meter`) === J.normalizeTask(`${preamble} settle the bill`) && J.paymentMet([mk({ task: `${preamble} settle the bill`, payStop: true })], { task: `${preamble} read the meter` })
+    && J.paymentMet([mk({ task: `${preamble} settle the bill 5`, payStop: true })], { task: `${preamble}  SETTLE the bill 77` }) && !J.paymentMet([mk({ task: "settle the bill", payStop: true })], { task: "read the meter" }), "paymentMet: the text is compared as learning compares it (first 160 characters, numbers aside)");
+  // the signature the passes are counted under counts as well, whatever the text
+  assert(J.paymentMet([mk({ task: "something else", signature: "auto:a.example|one", payStop: true })], { task: "read the meter", signature: "auto:a.example|one" }) && !J.paymentMet([mk({ task: "something else", signature: "auto:a.example|one", payStop: true })], { task: "read the meter", signature: "auto:a.example|two" }), "paymentMet: a stop under the same signature counts");
 }
 
 // the command itself: its list shows the last days, and a stop from before that window still takes the star away

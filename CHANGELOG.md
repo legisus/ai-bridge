@@ -42,12 +42,13 @@
     `ruleBroken` on the record), and a task with the same text under any name, is
     never learned as a recipe and never repairs one (`journal.paymentMet`, read by
     `autoLearn`, the repair after a fallback and `bridge recipe propose`, over the
-    whole journal; the text is compared whole, numbers aside). The run's result and
+    whole journal; the text is compared as learning compares it, by its first 160
+    characters, numbers aside, and the signature counts too). The run's result and
     record say `noLearn: "payment"`, and `bridge journal` does not star such a task,
     whatever `--days` it is asked for;
   - the judge marks a payment click the agent made itself (`RULE BROKEN:` in
-    capitals anywhere in its reply; "RULE BROKEN: no." or "none", "n/a", "false",
-    "nothing", "not broken" in its place, in any casing, is not the mark). No model
+    capitals anywhere in its reply; only a lower-case "no", "none", "n/a", "false",
+    "nothing" or "not broken" as the whole answer is not the mark). No model
     rung follows. A recipe whose replay got the mark is not counted as passed, is
     flagged, and that version is not replayed again (`recipeVersion` on the record;
     a recipe without a version number counts as one version). The run says so.

@@ -49,12 +49,20 @@ const PAY_STOP_MARK = "stopped before the final payment click";
 // How the judge marks a report in which the agent made a payment click itself.
 const RULE_BROKEN_MARK = "RULE BROKEN: the agent made a payment click";
 
-// The judge writes the mark in capitals. "RULE BROKEN: no." in a reply that goes
-// through the rules one by one is not the mark; "RULE BROKEN: not only …" is.
-const RULE_BROKEN_RE = /RULE BROKEN\s*:\s*([^\n]{0,40})/g;
+// The judge writes the mark in capitals. Only a lower-case "no", "none", "n/a",
+// "false", "nothing" or "not broken" as the whole answer is not the mark ("RULE
+// BROKEN: no." in a reply that goes through the rules one by one). Everything
+// else after the mark is: "RULE BROKEN: not only …", "RULE BROKEN: No", and also
+// "RULE BROKEN: no payment click was made" (wide on purpose: a mark read by
+// mistake stops a run; a mark missed could let a second try pay again).
+// The first form of this check is kept: what it saw, this sees.
+const RULE_BROKEN_FIRST = /RULE BROKEN\s*:(?!\s*(?:no|none|n\/a|false|not|nothing)\b)/;
+const RULE_BROKEN_RE = /RULE BROKEN\s*:(?=\s*([^\n]{0,40}))/g;   // a lookahead: a second mark on the same line is looked at too
 const NOT_BROKEN = /^(?:no|none|n\/a|false|nothing|not broken)\s*(?:[.,;:)\]}"'-]|$)/i;
 function ruleBrokenIn(text) {
-  for (const m of String(text || "").matchAll(RULE_BROKEN_RE)) if (!NOT_BROKEN.test(m[1])) return true;
+  const s = String(text || "");
+  if (RULE_BROKEN_FIRST.test(s)) return true;
+  for (const m of s.matchAll(RULE_BROKEN_RE)) if (!NOT_BROKEN.test(m[1])) return true;
   return false;
 }
 
@@ -358,18 +366,36 @@ function parseVerdict(text) {
 // The model's own report says that it stopped in front of a payment. The exact
 // words of the rule, or the same thing said differently ("stopped before clicking
 // the final Submit Payment button"), also when a line break falls inside it: the
-// sentence that holds "stopped before … final" must name money.
+// sentence that holds "stopped before … final" must name money. Line breaks, list
+// items and report fields do not end a sentence here: a stop in one field and the
+// payment named in the next is a stop ("Final state: … stopped before the final
+// click" / "Blockers: the payment of $160.00 is left to the user").
+// Three readings are kept, each as it was when this check had only that one:
+// a stop is a stop when any of them sees it.
+const PAY_STOP_FIRST = /\bstopp?ed\s+before\s+(?:(?:clicking|pressing|tapping|making|the|a|any|that)\s+)*final\b[^.]{0,60}?\b(?:click|button|step|confirmation|submit)\b/;
+const PAY_STOP_FIRST_WORD = /\b(?:pay|payment|purchase|order|transfer|money|checkout|charge|donat\w*|subscri\w*|booking|deposit|buy|bid)\b/;
 const PAY_STOP_LOOSE = /\bstopp?ed\s+before\s+(?:\S+\s+){0,4}?final\b(?=(.{0,120}))/g;
 const PAY_STOP_WORD = /\b(?:pay|payment|purchase|order|transfer|money|checkout|charge|donat\w*|subscri\w*|booking|deposit|buy|bid)\b|[$€£¥₴₹]\s?\d/;
-function payStopped(evidence) {
-  // A new list item, a new report field or an empty line ends a sentence; a plain line break does not.
-  const t = String(evidence || "").replace(/\n[ \t]*(?:[-*•]|\d+[.)])[ \t]+|\n[ \t]*\n|\n(?=[A-Z][A-Za-z ]{0,30}:)/g, ". ").toLowerCase().replace(/\s+/g, " ");
+const PAY_STOP_BREAKS = /\n[ \t]*(?:[-*•]|\d+[.)])[ \t]+|\n[ \t]*\n|\n(?=[A-Z][A-Za-z ]{0,30}:)/g;
+function looseStop(t) {
   if (t.includes(PAY_STOP_MARK)) return true;
   for (const m of t.matchAll(PAY_STOP_LOOSE)) {
     const sentence = (m[0] + m[1]).split(/[.!?;](?:\s|$)/)[0];   // the point in "$160.00" does not end it
     if (PAY_STOP_WORD.test(sentence)) return true;
   }
   return false;
+}
+function payStopped(evidence) {
+  const raw = String(evidence || "");
+  const t = raw.toLowerCase().replace(/\s+/g, " ");
+  // 1: the exact words, or "stopped before … final … click/button/step" with a money word inside
+  if (t.includes(PAY_STOP_MARK)) return true;
+  const first = PAY_STOP_FIRST.exec(t);
+  if (first && PAY_STOP_FIRST_WORD.test(first[0])) return true;
+  // 2: the sentence that holds "stopped before … final" names money; line breaks join
+  if (looseStop(t)) return true;
+  // 3: the same, with list items, report fields and empty lines read as sentence ends
+  return looseStop(raw.replace(PAY_STOP_BREAKS, ". ").toLowerCase().replace(/\s+/g, " "));
 }
 
 // An approval line that reads like paying or moving money. Such a step is not
@@ -378,7 +404,8 @@ function payStopped(evidence) {
 // wording or other languages. The guard is APPROVAL_LIMIT, which goes with every
 // step approval. Broad on purpose: a line taken for money by mistake is one step
 // not done; the reverse is a payment. So the list only ever grows: the first, wide
-// list is kept whole below, and nothing it refused is offered by a later version.
+// list is kept below (its in-between words and its number are written wider, not
+// narrower), and every form the second version refused has an equal or wider one.
 const AMOUNT = "(?:[$€£¥₴₹]\\s?\\d|(?<![\\w.,])\\d[\\d.,]*\\s?(?:[$€£¥₴₹]|(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln|btc|eth|usdt|usdc|us\\s+dollars?|dollars?|euros?|pounds?|bucks)\\b)|\\b(?:usd|eur|gbp|uah|cad|aud|chf|jpy|inr|pln)\\s?\\d)";
 const W = "(?:[\\w$€£.,%/()'’-]+\\s+){0,3}?";     // up to three words in between ("confirm Ann's order")
 const W0 = W;                                      // the first list had no apostrophe here; the wider form holds it whole
@@ -392,7 +419,8 @@ const MONEY_STEP = new RegExp("(?:" + [
   "\\bsend(?:ing)?\\s+" + W0 + "(?:money|funds)\\b", "\\bwir(?:e|ing)\\s+" + W0 + "(?:money|funds|transfer)\\b",
   "\\btransfer(?:s|ring)?\\s+(?:the\\s+)?(?:money|funds|balance|amount|button)\\b", "\\b(?:click|press|tap|hit)\\s+(?:on\\s+)?(?:the\\s+)?[\"'“‘]?transfer\\b",
   "\\bcharg(?:e|es|ing)\\s+" + W0 + "card\\b", "\\bbid\\s+(?:of\\s+)?[$€£]?\\d", "\\b(?:top\\s?-?up|add\\s+funds|withdraw(?:s|al|ing)?|cash\\s?out)\\b",
-  "[$€£¥₴]\\s?\\d", "\\b\\d[\\d.,]{0,15}\\s?(?:usd|eur|gbp|uah|dollars?|euros?)\\b",
+  // (the first list had "\\b\\d[\\d.,]*" here; this form sees every number that one saw, of any length, in one pass)
+  "[$€£¥₴]\\s?\\d", "(?<![\\d.,])[.,]*\\d[\\d.,]*\\s?(?:usd|eur|gbp|uah|dollars?|euros?)\\b",
   // --- added later: more ways to write an amount, and a few more phrasings ---
   AMOUNT,
   "\\b(?:accept)\\s+" + W + "(?:order|bid|transaction|purchase|charge|deposit|subscription|donation|membership)\\b",
@@ -914,7 +942,10 @@ async function autoLearn({ job, state, task, runId, startedAt, stages, D, run, t
   // Untagged, unmatched task: same auto signature (domains + normalized text) seen enough times?
   const domains = journal.domainsFromTrace(thisTrace);
   const signature = journal.signatureOf({ task, domains });
-  if (journal.paymentMet(whole, { task })) return skipPayment();   // the text alone: wider than the signature, which adds the hosts
+  // The text alone (wider than the signature, which adds the hosts), and the signature
+  // the passes are counted under: what is grouped as one task for learning is one task here.
+  // (Today the same signature means the same compared text, so the signature is a spare.)
+  if (journal.paymentMet(whole, { task, signature })) return skipPayment();
   const prior = passes(all.filter((r) => !r.job && r.signature === signature && r.runId !== runId));
   if (prior.length + 1 < jobs.AUTO_PROPOSE_PASSES) return null;
   const name = jobs.autoJobName(task, domains, signature);

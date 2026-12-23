@@ -216,7 +216,8 @@ Requirements & notes:
     closed, or not known.
   - Approval of a step, in a messenger run or conversation: a line that reads
     like a payment or names money ("click Pay", "place the order", "send $200
-    to Bob", any amount, a booking, an order, a transfer) is not offered, and
+    to Bob", an amount with a common currency sign or code, a booking, an
+    order, a transfer) is not offered, and
     neither is any other step of a report that says it stands before a
     payment. A run treats such a line as a stop before a payment. A
     conversation remembers it: no step is offered in it afterwards, the reply
@@ -233,8 +234,9 @@ Requirements & notes:
     fallback, not by `bridge recipe propose`. The whole journal is read for
     this. The report says `Not learned as a recipe` when that is the reason,
     and `bridge journal` does not star such a task, however old the stop is.
-    The text is compared whole, numbers aside; there is no command that
-    clears this for a task.
+    The text is compared as learning compares it: by its first 160
+    characters, numbers aside. Two long tasks with one beginning count as one
+    task, and there is no command that clears this for a task.
   - When the judge sees that the agent made a payment click itself, its reply
     carries `RULE BROKEN:`. No model rung follows (a second try could pay
     twice). A recipe whose replay got the mark is not counted as passed, and
