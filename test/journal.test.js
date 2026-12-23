@@ -77,5 +77,18 @@ try { J.appendJournal(rec({ runId: "locked" })); } catch (e) { appendBlocked = /
 fs.unlinkSync(J.JOURNAL_FILE + ".lock");
 assert(appendBlocked && !J.readJournal().some((r) => r.runId === "locked"), "appendJournal takes the journal lock");
 
+// a task that met a payment is no learning candidate, and paymentMet finds it three ways
+{
+  const mk = (extra) => ({ task: "renew the permit 12", signature: "auto:a.example|renew the permit #", verdict: "pass", mode: "regular", ...extra });
+  const rowsClean = J.summarize([mk(), mk(), mk()]);
+  const rowsMet = J.summarize([mk(), mk(), mk(), mk({ verdict: "fail", ruleBroken: true })]);
+  assert(rowsClean[0].candidate === true && rowsMet[0].candidate === false && rowsMet[0].passes === 3, "summary: a task that met a payment is not starred as a candidate");
+  const recs = [mk({ job: "permit", payStop: true }), mk({ task: "other", signature: "auto:b.example|other" })];
+  assert(J.paymentMet(recs, { job: "permit" }) && !J.paymentMet(recs, { job: "other" }), "paymentMet: by job name");
+  assert(J.paymentMet(recs, { signature: "auto:a.example|renew the permit #" }) && !J.paymentMet(recs, { signature: "auto:b.example|other" }), "paymentMet: by signature");
+  assert(J.paymentMet(recs, { task: "Renew the  permit 7" }) && !J.paymentMet(recs, { task: "other" }) && !J.paymentMet(recs, {}) && !J.paymentMet(null, { job: "permit" }), "paymentMet: by task text, numbers and spacing aside; nothing asked, nothing found");
+  assert(J.metPayment({ payStop: true }) && J.metPayment({ ruleBroken: true }) && !J.metPayment({ payStop: 1 }) && !J.metPayment(undefined), "metPayment: only the value true");
+}
+
 console.log(failures === 0 ? "\nAll journal tests passed." : `\n${failures} test(s) FAILED.`);
 process.exit(failures ? 1 : 0);

@@ -867,6 +867,7 @@ class Manager {
     const stages = [];
     const calls = [];
     const declinedNow = [];
+    let payStopNow = false;
 
     const writeJournal = (verdict, feedback, text) => {
       if (this.hasJournal(item.runId)) return;
@@ -908,7 +909,7 @@ class Manager {
       try {
         const res = await this.runTurn({
           model: row.model, text: turnText, claudeSessionId: row.claudeSessionId, resume: resumeNow, retryFresh, cwd: dir,
-          systemPrompt: agent.turnNote({ turn: row.turns + 1, authorized, declined: row.declined || [] }),
+          systemPrompt: agent.turnNote({ turn: row.turns + 1, authorized, declined: row.declined || [], payStop: !!row.payStop }),
           envPassthrough: cfg.envPassthrough, signal,
           onSpawn: (pid) => this.state.update(item.runId, { pid, pidStartedAt: new Date().toISOString() }),
         });
@@ -962,19 +963,26 @@ class Manager {
           let rounds = 0;
           for (;;) {
             const what = agent.lastNeedsApprovalLine(text);
+            const stopsNow = agent.payStopped(text) || (!!what && agent.isMoneyStep(what));
+            if (stopsNow) payStopNow = true;            // remembered for the rest of the conversation
             if (!what) { verdict = "reply"; break; }
-            if (agent.isMoneyStep(what) || agent.payStopped(text)) {
+            if (stopsNow) {
               // A step that reads like a payment, or any step of a reply that says it
               // stands before one, is not offered for approval: an Approve tap would
               // put it next to the money rule as "authorized". The stop is the answer.
               text = `${text}\n\nNo approval is asked for a payment or another movement of money: the agent never makes that click. The final click is yours. (If this step moves no money, ask again in other words.)`;
               verdict = "reply"; break;
             }
+            if (row.payStop) {
+              // The same click asked for one message later ("ok, go ahead") is still that click.
+              text = `${text}\n\nNo step is offered for approval in this conversation any more: it stopped before a payment earlier, and that click is yours. Start a new conversation for other work.`;
+              verdict = "reply"; break;
+            }
             lastWhat = what;
             if (rounds >= 3) { declinedNow.push(what); verdict = "declined"; feedback = `not approved within the limit: ${what}`; break; }
             rounds++;
             setStatus("awaiting-approval");
-            const decision = await this.ask(adapter, item, { kind: "step", signal, label, text: `Approval needed: ${what}`, digest: crypto.createHash("sha256").update(what).digest("hex") });
+            const decision = await this.ask(adapter, item, { kind: "step", signal, label, text: `Approval needed: ${what}${agent.namesMoney(what) ? `\n${agent.MONEY_WARNING}` : ""}`, digest: crypto.createHash("sha256").update(what).digest("hex") });
             if (decision === "cancelled") { verdict = "cancelled"; feedback = "stopped by user; actions already performed were not undone"; break; }
             if (decision === "expired") { why = "step-expired"; verdict = "declined"; feedback = `approval expired (no answer in ${this.ttlText()}): ${what}`; break; }   // not a refusal: not remembered
             if (decision !== "approved") { declinedNow.push(what); verdict = "declined"; feedback = `not approved: ${what}`; break; }
@@ -999,7 +1007,7 @@ class Manager {
     // Terminal: journal first, then the row (only if Claude ran), then `done`, then the user.
     writeJournal(verdict, feedback, text);
     if (stages.length && (verdict === "reply" || verdict === "declined")) {
-      this.sessions.complete(item.sessionId, item.sessionGen, { declined: declinedNow, countTurn: true });
+      this.sessions.complete(item.sessionId, item.sessionGen, { declined: declinedNow, countTurn: true, payStop: payStopNow });
     }
     setStatus("done");
     this.log(`run ${item.runId} [${name}] ${verdict}${feedback ? `: ${feedback}` : ""}`);

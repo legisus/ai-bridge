@@ -170,13 +170,14 @@ class SessionStore {
 
   // Compare-and-swap on gen: a turn that finished after a pause/stop changes nothing.
   // Never writes `state`.
-  complete(id, gen, { declined = [], countTurn = true } = {}) {
+  complete(id, gen, { declined = [], countTurn = true, payStop = false } = {}) {
     return this._mutate((d) => {
       const s = d.sessions.find((x) => x.id === id);
       if (!s || s.gen !== gen) return false;
       if (countTurn) s.turns += 1;
       s.lastUsedAt = this._iso();
       s.declined = (s.declined || []).concat((declined || []).map(String)).slice(-DECLINED_KEEP);
+      if (payStop && !s.payStop) s.payStop = s.lastUsedAt;   // only ever set: the conversation stopped before a payment
       return true;
     });
   }

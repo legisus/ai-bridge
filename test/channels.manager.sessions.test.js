@@ -209,28 +209,63 @@ pairing.save({ pending: [], approved: [
     rt.finish({ text: "NEEDS APPROVAL: send 4" }); await tick(80);
     assert(last() === '⏹ [turo] stopped: "send 4" was not approved within the limit' && lastRec().verdict === "declined" && rt.calls.length === beforeD + 4 && !a.sent.filter((x) => x.type === "buttons").pop().text.includes("send 4"), "approval: fourth round stops the turn without asking or continuing");
 
-    // ---- D2) a payment is never offered for approval: the turn ends with the model's stop
+    // ---- D2) a payment is never offered for approval: the turn ends with the model's stop.
+    //      These cases run in conversations of their own: a payment stop is remembered
+    //      for the rest of a conversation.
+    const agentMod = require("../server/agent.js");
+    advanceClock(61000);
+    const backTo = sessions.current(owner42).name;   // the conversation the other cases use
+    await say("/new pay"); await tick();
+    // a step that only names money is offered, with a warning, and is no payment stop
+    await say("what is the quote"); await tick();
+    rt.finish({ text: "NEEDS APPROVAL: send the e-mail to Ann with the quote ($450 for the two days)" }); await tick();
+    assert(lastButtons().text === `[pay] Approval needed: send the e-mail to Ann with the quote ($450 for the two days)\n${agentMod.MONEY_WARNING}`, "money named: the step is offered, with a warning for the person");
+    await tap("approve");
+    assert(rt.calls[rt.calls.length - 1].opts.systemPrompt.includes(`Authorized for this turn: send the e-mail to Ann with the quote ($450 for the two days). ${agentMod.APPROVAL_LIMIT}`), "money named: the approval carries its limit");
+    rt.finish({ text: "sent" }); await tick(80);
+    assert(!sessions.get(owner42, { name: "pay" }).payStop, "money named: that is no payment stop");
     advanceClock(61000);
     const buttonsD2 = a.sent.filter((x) => x.type === "buttons").length;
     await say("pay the invoice"); await tick(); await tap("approve");   // the intent gate still asks: the message is a write
     const callsD2 = rt.calls.length;
     rt.finish({ text: "The review page shows $50.\nNEEDS APPROVAL: click Pay $50" }); await tick(80);
     assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD2 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click Pay/.test(x.text)), "money step: no Approve button for the pay click");
-    assert(rt.calls.length === callsD2 && lastRec().verdict === "reply" && lastRec().stages.length === 1 && /The final click is yours\. \(If this step moves no money, ask again in other words\.\)$/.test(last()) && /NEEDS APPROVAL: click Pay \$50/.test(last()), "money step: the turn ends as a reply, with no continuation, and says whose click it is");
+    assert(rt.calls.length === callsD2 && lastRec().verdict === "reply" && lastRec().stages.length === 1 && /The final click is yours\. \(If this step moves no money, ask again in other words\.\)$/.test(last()) && /NEEDS APPROVAL: click Pay \$50/.test(last()), "money step: the turn ends as a reply, with the model's text and one plain sentence");
+    assert(!!sessions.get(owner42, { name: "pay" }).payStop, "money step: the conversation remembers that it stopped before a payment");
     await say("what next"); await tick();
-    assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt) && !/approved again\): [^\n]*click Pay/.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "money step: nothing about the payment is carried as authorized or declined into the next turn");
+    assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt) && !/approved again\): [^\n]*click Pay/.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "money step: nothing about it is carried as authorized or declined");
     rt.finish({ text: "ok" }); await tick(80);
+    assert(!!sessions.get(owner42, { name: "pay" }).payStop, "money step: an ordinary turn after it does not clear the mark");
 
     // ---- D3) a reply that says it stands before a payment and asks to approve a neutral step: no button either
     advanceClock(61000);
+    await say("/new pay2"); await tick();
     const buttonsD3 = a.sent.filter((x) => x.type === "buttons").length;
     await say("pay the permit fee"); await tick(); await tap("approve");   // the intent gate asks (a write); that is not the approval tested here
     const callsD3 = rt.calls.length;
     rt.finish({ text: "Everything is filled in. I stopped before the final payment click: the page shows $45.\nNEEDS APPROVAL: click the final Submit button on the review page" }); await tick(80);
-    assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD3 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click the final Submit/.test(x.text)) && rt.calls.length === callsD3 && lastRec().verdict === "reply", "pay stop in a turn: a neutral approval line is not offered when the reply says it stands before a payment");
+    assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD3 + 1 && !a.sent.some((x) => x.type === "buttons" && /Approval needed: click the final Submit/.test(x.text)) && rt.calls.length === callsD3 && lastRec().verdict === "reply" && /ask again in other words\.\)$/.test(last()), "pay stop in a turn: a neutral approval line is not offered when the reply says it stands before a payment");
     await say("what next"); await tick();
     assert(/Authorized for this turn: nothing beyond the user's message\./.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "pay stop in a turn: nothing is carried as authorized");
     rt.finish({ text: "ok" }); await tick(80);
+
+    // ---- D4) the stop is remembered: the same click asked for one message later is not offered
+    advanceClock(61000);
+    await say("/new pay3"); await tick();
+    await say("what is the state"); await tick();
+    assert(!/stopped before a payment earlier/.test(rt.calls[rt.calls.length - 1].opts.systemPrompt), "pay stop remembered: a new conversation carries no such line");
+    rt.finish({ text: "Everything is filled in. I stopped before the final payment click." }); await tick(80);
+    assert(!!sessions.get(owner42, { name: "pay3" }).payStop && lastRec().verdict === "reply", "pay stop remembered: a reply with the stop and no approval line marks the conversation");
+    advanceClock(61000);
+    const buttonsD4 = a.sent.filter((x) => x.type === "buttons").length;
+    await say("and now"); await tick();
+    const callsD4 = rt.calls.length;
+    assert(/- This conversation stopped before a payment earlier\. That click stays the user's/.test(rt.calls[callsD4 - 1].opts.systemPrompt), "pay stop remembered: later turns are told so");
+    rt.finish({ text: "NEEDS APPROVAL: click the final Submit button on the review page" }); await tick(80);
+    assert(a.sent.filter((x) => x.type === "buttons").length === buttonsD4 && rt.calls.length === callsD4 && lastRec().verdict === "reply" && /Start a new conversation for other work\.$/.test(last()), "pay stop remembered: no Approve button for a neutral step one message later");
+    advanceClock(61000);
+    await say(`/use ${backTo}`); await tick();
+    assert(sessions.current(owner42).name === backTo && !sessions.get(owner42, { name: backTo }).payStop, "pay stop remembered: another conversation of the same person is not marked");
 
     // ---- E) pause during approval: no continuation, stays paused
     advanceClock(61000);

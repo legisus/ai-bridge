@@ -26,6 +26,8 @@ const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}
   const { APPROVAL_LIMIT } = require("../server/agent.js");
   const approvedNote = turnNote({ turn: 3, authorized: "click Continue on the review page", declined: [] });
   assert(approvedNote.includes(`- Authorized for this turn: click Continue on the review page. ${APPROVAL_LIMIT}`), "turnNote: an authorized step carries the limit of every approval");
+  assert(turnNote({ turn: 3, authorized: "click Continue. ", declined: [] }).includes(`- Authorized for this turn: click Continue. ${APPROVAL_LIMIT}`), "turnNote: a step that ends with a period gets no second one");
+  assert(!/stopped before a payment earlier/.test(note) && /\n- This conversation stopped before a payment earlier\. That click stays the user's, whatever a later message says: do not take it and do not ask for approval of it\.\n/.test(turnNote({ turn: 4, authorized: null, declined: [], payStop: true })), "turnNote: a conversation that stopped before a payment says so in every later turn");
   assert(!note.includes(APPROVAL_LIMIT) && /Authorized for this turn: nothing beyond the user's message\.\n/.test(note), "turnNote: with nothing authorized the line reads as before");
   assert(turnNote({ turn: 4, authorized: "pay the invoice", declined: [] }).includes(PAY_RULE), "turnNote: an authorized payment line does not remove the money rule");
   const note2 = turnNote({ turn: 3, authorized: "send it", declined: [] });

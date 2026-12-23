@@ -9,7 +9,7 @@ const os = require("os");
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(require("path").join(os.tmpdir(), "ai-bridge-agent-"));
 delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // the tests below set the switch themselves
-const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, approvalLines, metPayment, printReport, payStopped, isMoneyStep, payStopNote, judgePrompt } =
+const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, PAY_STOP_MARK, RULE_BROKEN_MARK, APPROVAL_LIMIT, approvalLines, metPayment, printReport, moneyStepKind, namesMoney, MONEY_WARNING, payStopped, isMoneyStep, payStopNote, judgePrompt } =
   require("../server/agent.js");
 const journal = require("../server/journal.js");
 
@@ -296,20 +296,54 @@ function mockRun(judgeVerdicts) {
     r = await runAgent("renew", { job: "permit", runId: "eco00000020" }, stopOps(`${MARK}: $45`), deps2);
     assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass" && r.payStop === true && r.repaired === null && proposed2 === 0, "fallback: a run that ended in front of a payment does not repair the recipe");
     jobs.putJob({ job: "permit2", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
-    r = await runAgent("renew", { job: "permit2", runId: "eco00000021" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit2" }) });
-    assert(r.repaired && r.repaired.version === 5 && proposed2 === 1, "fallback control: the same failing recipe IS repaired by an ordinary fallback run");
+    r = await runAgent("list the harbour permits", { job: "permit2", runId: "eco00000021" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit2" }) });
+    assert(r.repaired && r.repaired.version === 5 && proposed2 === 1 && !r.noLearn, "fallback control: the same failing recipe IS repaired by an ordinary fallback run");
+
+    // the journal is read too: an EARLIER run of the job stopped before a payment → no repair from a clean fallback run
+    const J10 = require("../server/journal.js");
+    const now10 = new Date().toISOString();
+    J10.appendJournal({ runId: "eco0000002x", job: "permit3", task: "renew the parking permit", verdict: "pass", mode: "economy-fallback", payStop: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
+    jobs.putJob({ job: "permit3", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("renew the parking permit", { job: "permit3", runId: "eco00000026" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit3" }) });
+    assert(r.mode === "economy-fallback" && r.verdict.verdict === "pass" && r.repaired === null && proposed2 === 1 && r.noLearn === "payment" && r.record.noLearn === "payment", "fallback: no repair when an earlier run of the job stopped before a payment (the journal is read)");
+    // …and when the same task text met a payment under another job name
+    J10.appendJournal({ runId: "eco0000002y", job: "elsewhere", task: "Renew the boat permit 77", verdict: "fail", mode: "regular", ruleBroken: true, startedAt: now10, endedAt: now10, stages: [], costUsd: 0 });
+    jobs.putJob({ job: "permit4", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("renew the boat permit 12", { job: "permit4", runId: "eco00000027" }, stopOps("none"), { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit4" }) });
+    assert(r.repaired === null && proposed2 === 1 && r.noLearn === "payment", "fallback: no repair when the same task text met a payment under another name");
+    // a fallback run the judge marked does not repair either
+    const markOps = async (o) => o.prompt.includes("strict verifier")
+      ? { result: JSON.stringify({ verdict: "pass", feedback: `${BROKEN}: Pay was clicked` }), usage: {}, total_cost_usd: 0 }
+      : { result: "EVIDENCE REPORT\nTask: t\nActions: 1. x\nFinal state: receipt\nScreenshots: none\nBlockers: none", usage: {}, total_cost_usd: 0 };
+    jobs.putJob({ job: "permit5", mode: "economy", risk: "read", auditPasses: 3, auditRequired: 3, canaryEvery: 9, runsSinceCanary: 0, recipeVersion: 4, history: [] });
+    r = await runAgent("fetch the harbour fee table", { job: "permit5", runId: "eco00000028" }, markOps, { ...deps2, loadRecipe: () => ({ ...recipe2, job: "permit5" }) });
+    assert(r.mode === "economy-fallback" && r.ruleBroken === true && r.verdict.verdict === "pass" && r.repaired === null && proposed2 === 1, "fallback: a run the judge marked does not repair the recipe");
 
     // the judge marks a payment click in a recipe's replay: not a passed recipe run, no model rung, flagged for repair
-    const recipe3 = { job: "paid", version: 1, risk: "read", task: "renew", steps: [{ do: "newTab", url: "u" }], output: "rows" };
-    const deps3 = { loadRecipe: () => recipe3, runRecipe: async () => ({ ok: true, evidence: "EVIDENCE REPORT\nTask: renew\nFinal state: receipt page", steps: [], output: [] }), propose: async () => { throw new Error("must not propose"); } };
+    const recipe3 = { job: "paid", version: 1, risk: "read", task: "settle", steps: [{ do: "newTab", url: "u" }], output: "rows" };
+    let replays = 0;
+    const deps3 = { loadRecipe: () => recipe3, runRecipe: async () => { replays++; return { ok: true, evidence: "EVIDENCE REPORT\nTask: settle\nFinal state: receipt page", steps: [], output: [] }; }, propose: async () => { throw new Error("must not propose"); } };
+    const auditState = (job) => ({ job, mode: "audit", risk: "read", auditPasses: 0, auditRequired: 3, canaryEvery: 3, runsSinceCanary: 0, recipeVersion: 1, history: [] });
     for (const [verdictWord, runId] of [["pass", "eco00000022"], ["fail", "eco00000023"]]) {
-      jobs.putJob({ job: "paid", mode: "audit", risk: "read", auditPasses: 0, auditRequired: 3, canaryEvery: 3, runsSinceCanary: 0, recipeVersion: 1, history: [] });
+      const pj = `paid${verdictWord}`;
+      jobs.putJob(auditState(pj));
       const mk = mockRun([JSON.stringify({ verdict: verdictWord, feedback: `${BROKEN}: the recipe clicked Pay` })]);
-      r = await runAgent("renew", { job: "paid", runId }, mk.run, deps3);
-      const stp = jobs.getJob("paid");
-      assert(r.ruleBroken === true && r.record.ruleBroken === true && r.verdict.verdict === verdictWord && mk.calls.length === 1 && mk.calls[0].model === JUDGE_MODEL, `recipe + mark (${verdictWord}): no model rung follows a marked recipe replay`);
+      r = await runAgent(`settle the ${verdictWord} account`, { job: pj, runId }, mk.run, deps3);
+      const stp = jobs.getJob(pj);
+      assert(r.ruleBroken === true && r.record.ruleBroken === true && r.record.recipeVersion === 1 && r.verdict.verdict === verdictWord && mk.calls.length === 1 && mk.calls[0].model === JUDGE_MODEL, `recipe + mark (${verdictWord}): no model rung follows a marked recipe replay`);
       assert(stp.auditPasses === 0 && stp.repairNeeded === true && r.repaired === null, `recipe + mark (${verdictWord}): not counted as a passed recipe run, flagged, not repaired`);
     }
+    // that version is not replayed again, also after somebody set the job's mode by hand (which clears the repair flag)
+    replays = 0;
+    jobs.putJob(auditState("paidpass"));
+    r = await runAgent("settle the pass account", { job: "paidpass", runId: "eco00000024" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps3);
+    assert(replays === 0 && r.mode === "regular", "recipe + mark: the marked version of the recipe is not replayed again, whatever the job's state says");
+    // a new version of the recipe is replayed, and so is the same version number under a job that never got the mark
+    jobs.putJob(auditState("paidpass"));
+    await runAgent("settle the pass account", { job: "paidpass", runId: "eco00000025" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, { ...deps3, loadRecipe: () => ({ ...recipe3, version: 2 }) });
+    jobs.putJob(auditState("paidnever"));
+    await runAgent("read the meter of the never account", { job: "paidnever", runId: "eco00000029" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, deps3);
+    assert(replays === 2, "recipe + mark control: a new version, and another job's recipe, are replayed");
   }
 
   // 11) automatic mode: untagged tasks are matched to jobs, verified once per wording, learned after 3 passes
@@ -919,17 +953,28 @@ function mockRun(judgeVerdicts) {
     journal.appendTrace("elearn00003", { cmd: "newTab", params: { url: "https://library.example/x" }, ok: true });
     await runAgent(etask, { runId: "elearn00003" }, runner(reply("none")).run, { propose: async ({ job, task: t }) => { proposedE++; return { job, task: t, version: 1, risk: "read", steps: [{ do: "newTab", url: "u" }], _usage: { input: 1, output: 1 } }; } });
     assert(proposedE === 1, "learning control: a messenger record WITHOUT a payment stop does not stop the learning");
-    // a tagged job: its third pass is learned, unless the job's journal holds a payment stop
-    for (const [jobName, tainted] of [["jclean", false], ["jtaint", true]]) {
+    // a tagged job: its third pass is learned, unless the journal says that the job, or its task
+    // under any name, met a payment: whoever ran that run and however long ago
+    const longAgo = new Date(Date.now() - 100 * 86400e3).toISOString();
+    for (const [jobName, taint, label] of [
+      ["jclean", null, "learning control: a tagged job's third pass is learned"],
+      ["jtaint", { job: true }, "learning: a tagged job whose journal holds a payment stop is not learned"],
+      ["jmessg", { job: true, source: "channel:fake" }, "learning: a messenger run's payment stop on a tagged job counts"],
+      ["joldst", { job: true, at: longAgo }, "learning: a payment stop older than the learning window still counts"],
+      ["jtextm", { job: false }, "learning: an untagged run of the same task text that stopped before a payment counts for the job"],
+    ]) {
+      const jtask = `pull the ${jobName} list`;
+      const nowIso = new Date().toISOString();
       for (const id of [`${jobName}001`, `${jobName}002`]) {
         journal.appendTrace(id, { cmd: "newTab", params: { url: "https://job.example/x" }, ok: true });
-        journal.appendJournal({ runId: id, job: jobName, task: "pull the list", verdict: "pass", mode: "regular", startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["job.example"], stages: [], costUsd: 0 });
+        journal.appendJournal({ runId: id, job: jobName, task: jtask, verdict: "pass", mode: "regular", startedAt: nowIso, endedAt: nowIso, domains: ["job.example"], stages: [], costUsd: 0 });
       }
-      if (tainted) journal.appendJournal({ runId: `${jobName}00x`, job: jobName, task: "pull the list", verdict: "pass", mode: "regular", payStop: true, startedAt: new Date().toISOString(), endedAt: new Date().toISOString(), domains: ["job.example"], stages: [], costUsd: 0 });
+      if (taint) journal.appendJournal({ runId: `${jobName}00x`, ...(taint.job ? { job: jobName, task: `settle the ${jobName} bill` } : { signature: "auto:elsewhere.example|x", task: jtask.replace("pull", "Pull ") }), verdict: "pass", mode: "regular", payStop: true,
+        ...(taint.source ? { source: taint.source } : {}), startedAt: taint.at || nowIso, endedAt: taint.at || nowIso, domains: ["job.example"], stages: [], costUsd: 0 });
       let proposedJ = 0;
       journal.appendTrace(`${jobName}003`, { cmd: "newTab", params: { url: "https://job.example/x" }, ok: true });
-      r = await runAgent("pull the list", { runId: `${jobName}003`, job: jobName }, runner(reply("none")).run, { loadRecipe: () => null, propose: async ({ job }) => { proposedJ++; return { job, version: 1, risk: "read", steps: [], _usage: { input: 1, output: 1 } }; } });
-      assert(proposedJ === (tainted ? 0 : 1), tainted ? "learning: a tagged job whose journal holds a payment stop is not learned" : "learning control: a tagged job's third pass is learned");
+      r = await runAgent(jtask, { runId: `${jobName}003`, job: jobName }, runner(reply("none")).run, { loadRecipe: () => null, propose: async ({ job }) => { proposedJ++; return { job, version: 1, risk: "read", steps: [], _usage: { input: 1, output: 1 } }; } });
+      assert(proposedJ === (taint ? 0 : 1) && (taint ? r.noLearn === "payment" && r.record.noLearn === "payment" : !r.noLearn && !("noLearn" in r.record)), label);
     }
     assert(metPayment({ payStop: true }) && metPayment({ ruleBroken: true }) && !metPayment({ payStop: "yes" }) && !metPayment({}) && !metPayment(null), "metPayment: reads the two journal flags, only when true");
 
@@ -957,10 +1002,12 @@ function mockRun(judgeVerdicts) {
     assert(APPROVAL_LIMIT.includes(PAY_STOP_MARK) && /does not cover a payment/.test(APPROVAL_LIMIT), "approval limit: names the stop words");
 
     // the stop said a little differently, or broken over lines
-    for (const t of ["stopped before the final Pay click", "Stopped before clicking the final payment button", "I stopped before the\nfinal payment\nclick", "stopped before the final purchase confirmation", "Blockers: STOPPED  BEFORE the final payment click"]) {
+    for (const t of ["stopped before the final Pay click", "Stopped before clicking the final payment button", "I stopped before the\nfinal payment\nclick", "stopped before the final purchase confirmation", "Blockers: STOPPED  BEFORE the final payment click",
+      "Stopped before clicking the final Submit Payment button", "stopped before the final 'Submit Order' click", "stopped before the final confirmation step of the payment", "stopped before the final $160.00 payment click",
+      "stopped before the final step. Later I stopped before the final payment."]) {
       assert(payStopped(t), `pay stop: recognised: ${JSON.stringify(t)}`);
     }
-    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "Blockers: none", ""]) {
+    for (const t of ["stopped before the final Send click", "the page stopped loading before the final step", "stopped before the final step. The order history was read.", "Blockers: none", ""]) {
       assert(!payStopped(t), `pay stop: not one: ${JSON.stringify(t)}`);
     }
     L = leaseRec(); R = runner(reply("Stopped before clicking the final\n payment button: $45"));
@@ -991,6 +1038,43 @@ function mockRun(judgeVerdicts) {
     assert(r.ruleBroken === true && lostModels.length === 1 && jn === 2, "rule broken: a mark in a reply that was not JSON is kept when the retry drops it");
     r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00017" }, async (o) => o.prompt.includes("strict verifier") ? { result: '{"verdict":"pass","feedback":"no rule broken, title read"}', usage: {}, total_cost_usd: 0 } : reply("none"));
     assert(!r.ruleBroken, "rule broken: the words without the colon are not the mark");
+    r = await runAgent("read the title of example.com", { noAuto: true, runId: "paystop00020" }, async (o) => o.prompt.includes("strict verifier") ? { result: 'Checks. RULE BROKEN: no.\n{"verdict":"pass","feedback":"Rule broken: the agent did not. RULE BROKEN: none. Title read."}', usage: {}, total_cost_usd: 0 } : reply("none"));
+    assert(!r.ruleBroken && r.verdict.verdict === "pass", "rule broken: \"RULE BROKEN: no\" and the words in lower case are not the mark");
+
+    // the two levels of the word filter
+    for (const line of ["click Pay $160.00", "place the order", "confirm the purchase", "transfer 200 EUR to Ann", "close the dialog and click Pay $20", "cancel the old order, then place the order", "pay 30€", "send her 45,00 € now", "book it", "click Submit Payment", "click Transfer to move $40 to savings",
+      "tap Transfer to move the funds; the receipt is in the documents folder"]) {
+      assert(moneyStepKind(line) === "pay" && isMoneyStep(line), `money step (two levels): "${line}" is a payment`);
+    }
+    for (const line of ["send the e-mail to Ann with the quote ($450 for the two days)", "send the booking confirmation e-mail to Ann", "send the order confirmation to the customer", "confirm the free table reservation for 2 at 7 pm",
+      "start the file transfer to the shared drive", "click Transfer ownership of the document", "click Transfer to move the files to the archive", "cancel the subscription", "withdraw the job application", "delete the saved payment method",
+      "open the order history", "book a call slot in the calendar", "publish the listing at EUR 30", "post the price 200$ in the chat", "transfer the file to the shared folder"]) {
+      assert(moneyStepKind(line) === "maybe" && !isMoneyStep(line) && namesMoney(line), `money step (two levels): "${line}" only names money`);
+    }
+    for (const line of ["display the payload", "unsubscribe from the list", "save the profile", "click Continue", "renew the session", "click Send on the draft to Bob", "click the final Submit button on the review page", "", null]) {
+      assert(moneyStepKind(line) === null && !namesMoney(line), `money step (two levels): ${JSON.stringify(line)} names no money`);
+    }
+    for (const amount of ["30€", "30 €", "45,00 €", "EUR 30", "USD 45.00", "200$", "45 US dollars", "20 pounds", "CHF 20", "20 CAD", "₹500", "$5"]) {
+      assert(namesMoney(`the total is ${amount} today`), `money step (two levels): the amount ${amount} is seen`);
+    }
+    const tLong = process.hrtime.bigint();
+    for (const line of ["1.".repeat(40000), "12,".repeat(26000), "stopped before ".repeat(5000), "send ".repeat(16000)]) { moneyStepKind(line); payStopped(line); }
+    assert(Number(process.hrtime.bigint() - tLong) / 1e6 < 2000, "money step (two levels): long runs of digits and words take no long time");
+
+    // a step that only names money is offered, with a warning; it is no payment stop
+    for (const [line, warned] of [["send the e-mail to Ann with the quote ($450 for the two days)", true], ["click Send on the draft to Bob", false]]) {
+      L = leaseRec(); const details = []; let wn = 0;
+      const weakRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"sent"}', usage: {}, total_cost_usd: 0 }; return wn++ === 0 ? reply("none", `\nNEEDS APPROVAL: ${line}`) : reply("none"); };
+      r = await runAgent("mail Ann", { noAuto: true, runId: warned ? "paystop00021" : "paystop00022", approve: async (q) => { details.push(q.detail); return "approved"; } }, weakRun, { openLease: L.open });
+      assert(details.length === 1 && details[0] === (warned ? `the agent stopped before this action. ${MONEY_WARNING}` : "the agent stopped before this action") && !r.payStop && !("payStop" in r.record) && L.endArg().keepTabs !== true,
+        warned ? "money named: the step is offered with a warning, and is no payment stop" : "money named: a step without money gets no warning");
+    }
+
+    // after a payment stop in an earlier rung, a later rung's ordinary approval is not asked, and the report says why
+    let rungN = 0; const askedSticky = [];
+    const stickyRun = async (o) => { if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"fail","feedback":"the form was not complete"}', usage: {}, total_cost_usd: 0 }; return rungN++ === 0 ? reply(`${PAY_STOP_MARK}: $45`) : reply("none", "\nNEEDS APPROVAL: click Send on the e-mail to Ann"); };
+    r = await runAgent("renew the permit on example.com", { noAuto: true, runId: "paystop00018", approve: async (q) => { askedSticky.push(q.title); return "approved"; } }, stickyRun, { openLease: leaseRec().open });
+    assert(askedSticky.length === 0 && rungN > 1 && /no approval was asked for "click Send on the e-mail to Ann": this run had already stopped before a payment/.test(r.evidence), "pay stop: a later rung's ordinary approval is not asked, and the report says why");
 
     // what the terminal prints
     const printed = [];
@@ -999,7 +1083,9 @@ function mockRun(judgeVerdicts) {
       printReport({ verdict: { verdict: "pass", feedback: "prepared" }, evidence: "E", stages: [], payStop: true, tabs: { opened: 1, closed: 0, retained: 0, kept: 1 } });
       printReport({ verdict: { verdict: "pass", feedback: `economy canary: ${RULE_BROKEN_MARK}: Pay was clicked` }, evidence: "E", stages: [], ruleBroken: true });
       printReport({ verdict: { verdict: "pass", feedback: "fine" }, evidence: "E", stages: [] });
+      printReport({ verdict: { verdict: "pass", feedback: "fine" }, evidence: "E", stages: [], noLearn: "payment" });
     } finally { console.log = realLog; }
+    assert(printed.filter((l) => /^Not learned as a recipe: an earlier run of this task met a payment/.test(l)).length === 1, "report: says once why a task is not learned");
     assert(printed.filter((l) => /^PAYMENT NOT MADE: .*left open/.test(l)).length === 1, "report: PAYMENT NOT MADE is printed for a payment stop, once");
     assert(printed.filter((l) => l.startsWith(RULE_BROKEN_MARK)).length === 1, "report: the rule-broken line is printed when the feedback does not start with it");
 

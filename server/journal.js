@@ -82,6 +82,18 @@ function normalizeTask(task) {
   return String(task || "").toLowerCase().replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
+// A journal record of a run that stopped before a payment, or in which the judge saw one made.
+function metPayment(r) { return !!r && (r.payStop === true || r.ruleBroken === true); }
+
+// Did any run of this job, of this signature or with this task text meet a payment?
+// Such a task is never turned into a recipe and never repairs one: a replay has no
+// model to stop it. Broad on purpose (the text is compared without its numbers).
+function paymentMet(records, { job, signature, task } = {}) {
+  const text = task ? normalizeTask(task) : null;
+  return (records || []).some((r) => metPayment(r) && (
+    (job && r.job === job) || (signature && r.signature === signature) || (text && normalizeTask(r.task) === text)));
+}
+
 function signatureOf({ job, task, domains }) {
   if (job) return `job:${String(job).trim()}`;
   return `auto:${(domains || []).join(",")}|${normalizeTask(task)}`;
@@ -139,6 +151,7 @@ function summarize(records, { minPasses = CANDIDATE_MIN_PASSES } = {}) {
     const g = groups.get(key);
     g.runs++;
     if (r.verdict === "pass") g.passes++;
+    if (metPayment(r)) g.metPayment = true;
     g.costUsd += Number(r.costUsd) || 0;
     g.inputTokens += Number(r.inputTokens) || 0;
     g.outputTokens += Number(r.outputTokens) || 0;
@@ -152,7 +165,7 @@ function summarize(records, { minPasses = CANDIDATE_MIN_PASSES } = {}) {
     passRate: g.runs ? g.passes / g.runs : 0,
     avgCostUsd: g.runs ? g.costUsd / g.runs : 0,
     avgTokens: g.runs ? Math.round((g.inputTokens + g.outputTokens) / g.runs) : 0,
-    candidate: g.passes >= minPasses,
+    candidate: g.passes >= minPasses && !g.metPayment,   // a task that met a payment is never learned
   }));
   // Most expensive repeated work first.
   rows.sort((a, b) => (b.candidate - a.candidate) || (b.costUsd - a.costUsd) || (b.runs - a.runs));
@@ -214,5 +227,5 @@ function main(argv) {
 module.exports = {
   JOURNAL_FILE, TRACES_DIR, CANDIDATE_MIN_PASSES, traceFile, safeRunId,
   appendTrace, readTrace, domainsFromTrace, normalizeTask, signatureOf,
-  appendJournal, patchRun, readJournal, summarize, formatReport, main,
+  appendJournal, patchRun, readJournal, summarize, formatReport, main, metPayment, paymentMet,
 };

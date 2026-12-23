@@ -214,20 +214,27 @@ Requirements & notes:
     instead of closing them (the relay must run this version too). The report
     says `PAYMENT NOT MADE` and what is known about the page: left open,
     closed, or not known.
-  - An approval line that reads like a payment is not offered for approval in
-    a messenger run or session turn, and neither is any other step of a report
-    that says it stands before a payment. This is a word filter: English only,
-    and it cannot know neutral wording such as "click Continue". So every
-    approval that is given tells the model that it does not cover a payment.
-    (From the terminal nothing is ever asked: a `NEEDS APPROVAL` line ends the
-    run.)
-  - A task whose runs met a payment (a stop before one, or a click the judge
-    marked) is never turned into a recipe and never repairs one, also not by
-    `bridge recipe propose`.
-  - When the judge sees that the agent made a payment click itself, its
-    feedback carries `RULE BROKEN:`. No model rung follows (a second try could
-    pay twice), and a recipe whose replay got the mark is not counted as
-    passed.
+  - Approval of a step, in a messenger run or conversation: a line that reads
+    like a payment ("click Pay", "place the order", "send $200 to Bob") is not
+    offered, and neither is any other step of a report that says it stands
+    before a payment. A conversation remembers such a stop: no step is offered
+    in it afterwards. A line that only names money (an amount, a booking, an
+    order, a transfer of files) is offered with a warning. This is a word
+    filter: English only, and it cannot know neutral wording such as "click
+    Continue". So every step approval that is given tells the model that it
+    does not cover a payment. (From the terminal nobody is asked: a
+    `NEEDS APPROVAL` line goes to the judge with the rest of the report.)
+  - A job whose runs met a payment (a stop before one, or a click the judge
+    marked), and a task with the same text under any name, is never turned
+    into a recipe and never repairs one: not after three passes, not after a
+    fallback, not by `bridge recipe propose`. The whole journal is read for
+    this. The report says `Not learned as a recipe` when that is the reason,
+    and `bridge journal` does not star such a task.
+  - When the judge sees that the agent made a payment click itself, its reply
+    carries `RULE BROKEN:`. No model rung follows (a second try could pay
+    twice). A recipe whose replay got the mark is not counted as passed, and
+    that version of it is not replayed again: import a corrected recipe under
+    a new version number.
 
   Recipes replayed without a model are not read for the stop words; they are
   assertions over recorded steps. The rule itself is still an instruction to a
