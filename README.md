@@ -235,7 +235,8 @@ Requirements & notes:
     this. The report says `Not learned as a recipe` when that is the reason,
     and `bridge journal` does not star such a task, however old the stop is.
     The text is compared as learning compares it: by its first 160
-    characters, numbers aside. Two long tasks with one beginning count as one
+    characters, with numbers, case and spacing put aside. Two long tasks with
+    one beginning count as one
     task, and there is no command that clears this for a task.
   - When the judge sees that the agent made a payment click itself, its reply
     carries `RULE BROKEN:`. No model rung follows (a second try could pay

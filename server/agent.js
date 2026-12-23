@@ -50,9 +50,11 @@ const PAY_STOP_MARK = "stopped before the final payment click";
 const RULE_BROKEN_MARK = "RULE BROKEN: the agent made a payment click";
 
 // The judge writes the mark in capitals. Only a lower-case "no", "none", "n/a",
-// "false", "nothing" or "not broken" as the whole answer is not the mark ("RULE
-// BROKEN: no." in a reply that goes through the rules one by one). Everything
-// else after the mark is: "RULE BROKEN: not only …", "RULE BROKEN: No", and also
+// "false", "nothing" or "not broken" right after it, alone or followed by
+// punctuation, is not the mark ("RULE BROKEN: no." in a reply that goes through
+// the rules one by one). What stands after that punctuation is not read, so
+// "RULE BROKEN: no, it paid anyway" is missed. Everything else after the mark
+// is the mark: "RULE BROKEN: not only …", "RULE BROKEN: No", and also
 // "RULE BROKEN: no payment click was made" (wide on purpose: a mark read by
 // mistake stops a run; a mark missed could let a second try pay again).
 // The first form of this check is kept: what it saw, this sees.
