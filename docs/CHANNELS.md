@@ -247,6 +247,11 @@ type in the terminal:
   next turn, or read your files through the bridge.
 - Model runs may call **no built-in tool other than Bash** (no Read, Write,
   Glob, WebFetch…), whatever your `settings.json` allows elsewhere.
+- Model runs **load none of your Claude Code settings files**
+  (`--setting-sources ""`): no allow rule from your own `settings.json` is added
+  to the browser commands above. `AI_BRIDGE_INHERIT_SETTINGS=1` in the daemon's
+  environment turns this off (README, "Agent mode"); the Codex rung, when you
+  re-enable it, reads its own configuration either way.
 - Channel runs **never learn or repair recipes**; recipes stay something you grow
   from the terminal. They may run existing recipes.
 

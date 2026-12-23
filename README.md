@@ -186,6 +186,22 @@ Requirements & notes:
 - Default timeout is 10 minutes per stage (`--timeout` is in ms).
 - The ops sessions are confined to bridge CLI calls (`--allowedTools`), and a
   recursion guard stops them from invoking `bridge agent` themselves.
+- **Settings isolation.** Every Claude session the agent starts (ops, judge,
+  classifier, recipe proposal, messenger turns) runs with `--setting-sources ""`,
+  so Claude Code loads none of your user, project or local settings files for
+  it. Without this a headless session adds the permission allow rules from those
+  files to the agent's own list: an ops session meant to run only the bridge
+  command could also run any shell command you once allowed for your own
+  interactive work, and the ops model reads web pages that may try to talk it
+  into one. What goes with the files: their hooks, `env`, deny rules and the
+  `CLAUDE.md` instructions loaded through them, so put what the agent must know
+  into the task text. Managed (policy) settings still apply, and a login made
+  with `claude` or an API key in the environment keeps working. If these
+  sessions depend on your settings (an `apiKeyHelper`, a proxy or provider set
+  through `env`, a hook), set `AI_BRIDGE_INHERIT_SETTINGS=1` in the environment
+  of `bridge agent` / `bridge channels start` to get the old behaviour back.
+  It needs a Claude Code that knows `--setting-sources`. The Codex rung is not
+  covered: `codex exec` reads its own configuration.
 - Tag recurring jobs with `--job <name>` (e.g. from cron or a bot) so the journal
   can group them.
 

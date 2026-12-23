@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — agent settings isolation
+
+- **The agent's Claude sessions take their permissions from the agent's argument
+  list only.** `claude -p` loads the user, project and local settings files like an
+  interactive session and adds their permission allow rules to `--allowedTools`, so
+  an ops session meant to run only the bridge command could also run shell commands
+  the person had allowed for their own interactive work. Every session the agent
+  starts (ops, judge, classifier, recipe proposal, messenger turns) now gets
+  `--setting-sources ""`. One function builds the argv (`claudeArgs` in
+  `server/agent.js`); the allowed list, the disallowed list and the recursion guard
+  are unchanged.
+- Side effects: hooks, `env`, deny rules and `CLAUDE.md` instructions that come from
+  those settings files no longer reach these sessions. `AI_BRIDGE_INHERIT_SETTINGS=1`
+  in the agent's (or the channels daemon's) environment restores the previous argv
+  exactly.
+- Not covered: the Codex rung (`codex exec` reads its own configuration).
+
 ## Unreleased — Chrome in Docker (branch `docker-chrome`)
 
 The opposite of the 0.1.11 Docker layout: the **browser** lives in the container, the

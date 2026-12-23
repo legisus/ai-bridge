@@ -8,7 +8,8 @@ const os = require("os");
 // Journal/trace files go to a temp state dir, never the real ~/.ai-browser-bridge.
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(require("path").join(os.tmpdir(), "ai-bridge-agent-"));
-const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, OPS_LADDER, JUDGE_MODEL } =
+delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // the tests below set the switch themselves
+const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL } =
   require("../server/agent.js");
 const journal = require("../server/journal.js");
 
@@ -17,6 +18,10 @@ const assert = (cond, name) => {
   console.log(`${cond ? "PASS" : "FAIL"}  ${name}`);
   if (!cond) failures++;
 };
+
+// Settings isolation: `--setting-sources ""` exactly once in a claude argv.
+const isolated = (argv) => { const i = argv.indexOf("--setting-sources"); return i !== -1 && argv[i + 1] === "" && argv.lastIndexOf("--setting-sources") === i; };
+const withoutIsolation = (argv) => { const i = argv.indexOf("--setting-sources"); return i === -1 ? argv : [...argv.slice(0, i), ...argv.slice(i + 2)]; };
 
 // Mock runner factory: scripted judge verdicts, records every call.
 function mockRun(judgeVerdicts) {
@@ -60,6 +65,7 @@ function mockRun(judgeVerdicts) {
     assert(m.calls.length === 2, "ladder: exactly 2 calls (opus ops + judge)");
     assert(m.calls[0].model === "claude-opus-5-6", "ladder: first ops model is opus 5.6");
     assert(m.calls[1].model === JUDGE_MODEL, "ladder: judge is fable");
+    assert(isolated(claudeArgs(m.calls[0], {})) && isolated(claudeArgs(m.calls[1], {})), "ladder: the ops and the judge session ignore the settings files");
   }
 
   // 4) escalation: opus fails -> fable passes; feedback forwarded
@@ -161,6 +167,40 @@ function mockRun(judgeVerdicts) {
     assert(inContainer.includes("--sandbox") && inContainer[inContainer.indexOf("--sandbox") + 1] === "danger-full-access" && !inContainer.includes("workspace-write") && !inContainer.some((a) => /network_access/.test(a)), "codexArgs: AI_BRIDGE_CODEX_SANDBOX=container runs codex without its own sandbox");
     assert(JSON.stringify(codexArgs(base, { AI_BRIDGE_CODEX_SANDBOX: "other" })) === JSON.stringify(host), "codexArgs: any other value keeps the host arguments");
     assert(inContainer.slice(-1)[0] === "p" && inContainer.includes("-o") && inContainer[inContainer.indexOf("-o") + 1] === "/o", "codexArgs: prompt last, output path kept");
+  }
+
+  // 8d) claude argv: a session takes its permissions from the argument list only.
+  // On by default; AI_BRIDGE_INHERIT_SETTINGS=1 gives back exactly the old argv.
+  {
+    const { SELF_CMD } = require("../server/runtime.js");
+    const restrictedTools = require("../server/channels/restricted.js").allowedTools(SELF_CMD);
+    const OFF = { AI_BRIDGE_INHERIT_SETTINGS: "1" };
+    const NON_BASH = "Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,LS,WebFetch,WebSearch,Agent,Task,TodoWrite,TodoRead,Skill,KillShell,BashOutput,EnterPlanMode,ExitPlanMode";
+    const guard = `Bash(${SELF_CMD} agent:*)`;
+    const U = "11111111-2222-4333-8444-555555555555";
+    const kinds = {
+      ops: [{ model: "m", prompt: "p", allowedTools: [`Bash(${SELF_CMD}:*)`] },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--allowedTools", `Bash(${SELF_CMD}:*)`, "--disallowedTools", guard]],
+      "restricted ops": [{ model: "m", prompt: "p", allowedTools: restrictedTools, restricted: true },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--allowedTools", restrictedTools.join(","), "--disallowedTools", `${guard},${NON_BASH}`]],
+      "session turn": [{ model: "m", prompt: "p", allowedTools: restrictedTools, restricted: true, session: { id: U, resume: true }, systemPrompt: "note" },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--resume", U, "--system-prompt-snapshot", "off", "--append-system-prompt", "note",
+          "--allowedTools", restrictedTools.join(","), "--disallowedTools", `${guard},${NON_BASH}`]],
+      "judge/classifier": [{ model: "m", prompt: "p", allowedTools: [] },
+        ["-p", "p", "--model", "m", "--output-format", "json", "--disallowedTools", `Bash,${NON_BASH}`]],
+    };
+    for (const [kind, [opts, old]] of Object.entries(kinds)) {
+      const on = claudeArgs(opts, {});
+      const off = claudeArgs(opts, OFF);
+      assert(isolated(on), `claudeArgs: ${kind} session ignores the settings files by default`);
+      assert(JSON.stringify(off) === JSON.stringify(old), `claudeArgs: ${kind} argv with AI_BRIDGE_INHERIT_SETTINGS=1 is exactly the old one`);
+      assert(JSON.stringify(withoutIsolation(on)) === JSON.stringify(old), `claudeArgs: ${kind} isolation adds the one flag and changes nothing else`);
+    }
+    const ops = kinds.ops[0];
+    assert(["0", "", "true", "yes"].every((v) => isolated(claudeArgs(ops, { AI_BRIDGE_INHERIT_SETTINGS: v }))), "claudeArgs: only the value 1 turns isolation off");
+    const on = claudeArgs(ops, {});
+    assert(on[on.indexOf("--disallowedTools") + 1] === guard && on[on.indexOf("--allowedTools") + 1] === `Bash(${SELF_CMD}:*)`, "claudeArgs: recursion guard and allowed list unchanged under isolation");
+    assert(on.indexOf("-p") === 0 && on[1] === "p" && on.indexOf("--setting-sources") > on.indexOf("--output-format"), "claudeArgs: prompt stays first; the empty value follows its own flag");
   }
 
   // 9) journal: auto signature uses domains from the run's trace
@@ -276,6 +316,7 @@ function mockRun(judgeVerdicts) {
     r = await runAgent(vague, { runId: "auto0000003" }, run2, deps);
     assert(r.autoMatch && r.autoMatch.byModel && r.autoMatch.job === "tr", "auto: classifier settles an uncertain match");
     assert(calls[0].model === MATCH_MODEL && r.stages[0].stage === `match:${MATCH_MODEL}` && r.mode === "economy", "auto: match stage recorded, recipe used");
+    assert(isolated(claudeArgs(calls[0], {})), "auto: the classifier session ignores the settings files");
 
     // d) classifier says none → regular ladder, no job
     const run3 = async (o) => (o.model === MATCH_MODEL ? { result: '{"job":null,"confidence":0.2}', usage: {} } : baseRun(o));
@@ -582,6 +623,7 @@ function mockRun(judgeVerdicts) {
     const dis = argv[argv.indexOf("--disallowedTools") + 1] || "";
     assert(res.result.startsWith("EVIDENCE") && ["Edit", "Write", "Read", "Glob", "Grep", "WebFetch", "WebSearch", "Agent", "NotebookEdit"].every((t) => dis.split(",").includes(t)), "fake claude: restricted run disallows every non-Bash built-in tool");
     assert(argv.includes("--allowedTools") && argv[argv.indexOf("--allowedTools") + 1] === "Bash(x eval:*)", "fake claude: allowedTools forwarded");
+    assert(isolated(argv), "fake claude: restricted run is started with an empty settings source list");
 
     // judge/classifier (no tools): also no Read/Glob/Agent
     fs.writeFileSync(logFile, "");
@@ -589,6 +631,21 @@ function mockRun(judgeVerdicts) {
     argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
     const dis2 = (argv[argv.indexOf("--disallowedTools") + 1] || "").split(",");
     assert(["Bash", "Read", "Glob", "Grep", "Agent", "WebFetch"].every((t) => dis2.includes(t)), "fake claude: tool-less call disallows Bash and the read tools");
+    assert(isolated(argv), "fake claude: tool-less call is started with an empty settings source list");
+
+    // the switch: AI_BRIDGE_INHERIT_SETTINGS=1 in the agent's own environment → the old argv
+    const isoArgv = argv;
+    process.env.AI_BRIDGE_INHERIT_SETTINGS = "1";
+    fs.writeFileSync(logFile, "");
+    try { await runModel({ model: "m", prompt: "p", allowedTools: [], timeoutMs: 10000, baseEnv: base({ FAKE_CLAUDE_MODE: "ok" }) }); }
+    finally { delete process.env.AI_BRIDGE_INHERIT_SETTINGS; }
+    argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
+    assert(!argv.includes("--setting-sources") && JSON.stringify(argv) === JSON.stringify(withoutIsolation(isoArgv)), "fake claude: AI_BRIDGE_INHERIT_SETTINGS=1 starts claude with the old argv");
+    // a scrubbed child environment cannot flip the switch: it is read from the agent's own environment
+    fs.writeFileSync(logFile, "");
+    await runModel({ model: "m", prompt: "p", allowedTools: [], timeoutMs: 10000, baseEnv: base({ FAKE_CLAUDE_MODE: "ok", AI_BRIDGE_INHERIT_SETTINGS: "1" }), env: { AI_BRIDGE_INHERIT_SETTINGS: "1" } });
+    argv = JSON.parse(fs.readFileSync(logFile, "utf8").trim());
+    assert(isolated(argv), "fake claude: the switch in a child's environment alone does not turn isolation off");
 
     // abort mid-rung → AbortError → runAgent reports cancelled and journals it
     const ctl = new AbortController();

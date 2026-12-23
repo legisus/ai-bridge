@@ -8,6 +8,7 @@ const os = require("os");
 const path = require("path");
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ai-bridge-turn-"));
+delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // isolation is the default these tests check
 const { runTurn, lastNeedsApprovalLine, turnNote, OPS_PLAYBOOK } = require("../server/agent.js");
 
 let failures = 0;
@@ -44,11 +45,13 @@ const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}
   assert(argv[argv.indexOf("--session-id") + 1] === U && argv[argv.indexOf("--system-prompt-snapshot") + 1] === "off" && argv[argv.indexOf("--append-system-prompt") + 1] === "NOTE" && argv[argv.indexOf("-p") + 1] === "hello" && argv[argv.indexOf("--model") + 1] === "m" && argv[argv.indexOf("--output-format") + 1] === "json" && !argv.includes("--resume"), "runTurn: first turn uses --session-id, snapshot off, system prompt, text as -p");
   const allowed = argv[argv.indexOf("--allowedTools") + 1].split(",");
   const dis = argv[argv.indexOf("--disallowedTools") + 1].split(",");
+  assert(argv.indexOf("--setting-sources") !== -1 && argv[argv.indexOf("--setting-sources") + 1] === "", "runTurn: the session ignores the settings files (empty settings source list)");
   assert(allowed.length === 18 && allowed.every((t) => /^Bash\(.+ (ping|status|listTabs|newTab|navigate|eval|click|type|insertText|key|waitFor|scroll|snapshot|screenshot|pdf|selectTab|closeTab|detach):\*\)$/.test(t)) && ["Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent"].every((t) => dis.includes(t)) && dis.some((t) => /^Bash\(.+ agent:\*\)$/.test(t)), "runTurn: browser-only allowedTools; non-Bash tools and agent recursion disallowed");
 
   r = await runTurn({ model: "m", text: "again", claudeSessionId: U, resume: true, cwd, systemPrompt: "NOTE2", baseEnv: base({ FAKE_CLAUDE_MODE: "ok" }), timeoutMs: 10000 });
   argv = last();
   assert(argv[argv.indexOf("--resume") + 1] === U && !argv.includes("--session-id") && argv[argv.indexOf("--system-prompt-snapshot") + 1] === "off", "runTurn: later turns use --resume (snapshot still off)");
+  assert(argv[argv.indexOf("--setting-sources") + 1] === "" && argv.indexOf("--setting-sources") !== -1, "runTurn: a resumed turn ignores the settings files too");
 
   // env: scrubbed base (inherited AI_BRIDGE_JOB removed), run metadata per call, default timeout
   let seen = null;

@@ -153,25 +153,48 @@ function killGroup(child) {
   try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
 }
 
+// Settings isolation. A headless `claude -p` session loads the user, project and
+// local settings files like an interactive one, and their permission allow rules
+// are ADDED to --allowedTools: a session meant to run only the bridge command
+// could also run whatever the person once allowed for their own interactive
+// work. An empty --setting-sources list loads none of those files, so the
+// argument list below is the session's whole permission set (managed/policy
+// settings still apply; the login is not kept in the settings files). With the
+// files go their hooks, env, deny rules and the CLAUDE.md memory tied to them.
+// AI_BRIDGE_INHERIT_SETTINGS=1 in the agent's own environment restores the old
+// argv exactly (README, "Agent mode"). The Codex rung is not covered.
+function settingsIsolationArgs(env = process.env) {
+  return env && env.AI_BRIDGE_INHERIT_SETTINGS === "1" ? [] : ["--setting-sources", ""];
+}
+
+// The claude argv: the one place every Claude session of the agent (ops, judge,
+// classifier, recipe proposal, channel session turn) gets its arguments.
 // `session` ({ id, resume }) continues or starts a named Claude conversation
 // (--session-id / --resume) with the system prompt re-rendered every turn
-// (--system-prompt-snapshot off); `systemPrompt` is appended to Claude's own;
+// (--system-prompt-snapshot off); `systemPrompt` is appended to Claude's own.
+function claudeArgs({ model, prompt, allowedTools, restricted, session, systemPrompt }, env = process.env) {
+  const args = ["-p", prompt, "--model", model, "--output-format", "json", ...settingsIsolationArgs(env)];
+  if (session && session.id) {
+    args.push(session.resume ? "--resume" : "--session-id", session.id, "--system-prompt-snapshot", "off");
+  }
+  if (systemPrompt) args.push("--append-system-prompt", systemPrompt);
+  if (allowedTools && allowedTools.length) {
+    args.push("--allowedTools", allowedTools.join(","));
+    // Recursion guard: the ops session must never spawn the agent itself.
+    const dis = [`Bash(${SELF_CMD} agent:*)`, ...(restricted ? NON_BASH_TOOLS : [])];
+    args.push("--disallowedTools", dis.join(","));
+  } else {
+    args.push("--disallowedTools", ["Bash", ...NON_BASH_TOOLS].join(","));
+  }
+  return args;
+}
+
 // `onSpawn(pid)` lets the caller persist the child's pid for crash recovery.
 function runClaude({ model, prompt, allowedTools, timeoutMs, verbose, env, signal, cwd, baseEnv, restricted, session, systemPrompt, onSpawn }) {
   return new Promise((resolve, reject) => {
-    const args = ["-p", prompt, "--model", model, "--output-format", "json"];
-    if (session && session.id) {
-      args.push(session.resume ? "--resume" : "--session-id", session.id, "--system-prompt-snapshot", "off");
-    }
-    if (systemPrompt) args.push("--append-system-prompt", systemPrompt);
-    if (allowedTools && allowedTools.length) {
-      args.push("--allowedTools", allowedTools.join(","));
-      // Recursion guard: the ops session must never spawn the agent itself.
-      const dis = [`Bash(${SELF_CMD} agent:*)`, ...(restricted ? NON_BASH_TOOLS : [])];
-      args.push("--disallowedTools", dis.join(","));
-    } else {
-      args.push("--disallowedTools", ["Bash", ...NON_BASH_TOOLS].join(","));
-    }
+    // The isolation switch is read from the agent's own environment, not the
+    // child's: restricted runs get a scrubbed child environment.
+    const args = claudeArgs({ model, prompt, allowedTools, restricted, session, systemPrompt }, process.env);
     // AI_BRIDGE_AGENT marks every process spawned by the agent (and their
     // children), so a recursive `bridge agent` call can be refused at startup
     // no matter how the ops model spells the command.
@@ -865,4 +888,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => { console.error("ERROR:", e.message); process.exit(1); });
 }
 
-module.exports = { AccessError, codexArgs, main, runAgent, proposeRecipe, autoLearn, runModel, runTurn, turnNote, lastNeedsApprovalLine, runLoginCmd, spawnTracked, journalRecord, parseVerdict, extractEvidence, needsApprovalLine, OPS_LADDER, OPS_PLAYBOOK, JUDGE_MODEL, RECIPE_MODEL, MATCH_MODEL };
+module.exports = { AccessError, claudeArgs, codexArgs, main, runAgent, proposeRecipe, autoLearn, runModel, runTurn, turnNote, lastNeedsApprovalLine, runLoginCmd, spawnTracked, journalRecord, parseVerdict, extractEvidence, needsApprovalLine, OPS_LADDER, OPS_PLAYBOOK, JUDGE_MODEL, RECIPE_MODEL, MATCH_MODEL };
