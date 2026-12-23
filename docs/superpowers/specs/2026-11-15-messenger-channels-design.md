@@ -1,7 +1,7 @@
 # Messenger channels (`bridge channels`) — Design
 
 **Date:** 2026-11-15
-**Status:** Revised after Codex Astra audit and builder check; awaiting owner approval
+**Status:** Revised after Codex Astra audit and builder check; awaiting owner approval (audit 2026-12-22: history. Built in November 2026: `server/channels/`, guide `docs/CHANNELS.md`, PRs #6–#9, still open. The daemon has not run on the author's Mac since 2026-11-21.)
 **Base branch:** `economy-mode` (PR #5). The approval flow hooks into the
 recipe risk model that PR introduces; merge #5 first or stack the PRs.
 

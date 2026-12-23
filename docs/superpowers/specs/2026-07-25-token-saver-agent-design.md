@@ -1,7 +1,7 @@
 # Token-Saver Browser Agent (`bridge agent`) — Design
 
 **Date:** 2026-07-25
-**Status:** Approved for implementation
+**Status:** Approved for implementation (audit 2026-12-22: history. Built in v0.1.6. The ladder below was replaced: today it is Opus 5.6 → Fable 5.1 → Codex Astra 6 (medium), judge Fable 5.1; see `server/agent.js`.)
 
 ## Problem
 

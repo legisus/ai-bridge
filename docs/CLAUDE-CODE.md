@@ -31,7 +31,7 @@ troubleshooting and background-service templates. The short version:
 5. Verify:
    ```bash
    node server/cli.js ping
-   # {"pong":true,"version":"0.1.10"}
+   # {"pong":true,"version":"0.1.11","session":"chrome","access":"granted",...}
    ```
 
 ## Teach Claude Code about the bridge
@@ -57,7 +57,7 @@ the repo.
 **Token saver — default for browser tasks:** for any multi-step browser task, do NOT
 drive the bridge command-by-command from this session. Delegate the whole task to the
 bridge's built-in agent, which runs the mechanical steps on cheap models and uses the
-strongest model only to judge the result (Opus 5.5 → judge → Fable 5.1 → judge →
+strongest model only to judge the result (Opus 5.6 → judge → Fable 5.1 → judge →
 Codex Astra 6 → judge, stops at the first pass; bills to my existing Claude subscription
 via headless `claude -p`; the Codex rung needs the `codex` CLI and is skipped with an
 error otherwise):

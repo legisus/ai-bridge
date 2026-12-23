@@ -1,5 +1,7 @@
 # Chrome in Docker (macOS, Colima)
 
+> (audit 2026-12-22: on the author's own machines this container has not run on the Mac since 2026-12-10. It runs on a second PC (Linux under WSL) and the Mac reaches the same two ports, 8765 and 3000, through an ssh tunnel kept by launchd. On that Mac `~/bin/bridge-docker` only forwards to the PC; this repository's `bin/bridge-docker` (linked as `~/bin/bridge-docker.colima`) is the Colima copy, kept for rollback: do not run it while the other one is up. Colima is not started at login any more. The live Chrome profile is `~/docker/ai-bridge-chrome/config/profile` on the PC; the same path on the Mac holds the profile as it was on 2026-12-10, so a backup of the logins is taken on the PC. The guide below is right for a Mac-only setup. The machine names and the recovery steps are in the owner's `~/.claude/CLAUDE.md`, "Browser control".)
+
 One container with **Google Chrome**, the AI Browser Bridge extension and the relay.
 The jobs and the CLI stay on the Mac and reach the relay through a loopback port; the
 Mac's own Chrome is not driven through it (it can have a relay of its own: "The Mac's own
@@ -184,6 +186,8 @@ one). With the toggle off — the default, and the state of a Chrome on the host
 about `newTab` changes.
 
 ## Switch-over (one time, run by the operator)
+
+(audit 2026-12-22: done on 2026-11-28, variant A; the second relay of variant B was added on 2026-11-29 and is live on port 8770. This section and "Rollback" are the record of that move. The job list in `BRIDGE_JOBS` is the list of that day: the co-host bot and the fleetstats jobs no longer run on the Mac.)
 
 Until this is done the container runs in staging next to the untouched host layout.
 Order matters: the host relay and the Mac extension must be out of the way **before**
