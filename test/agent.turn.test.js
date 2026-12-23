@@ -9,7 +9,7 @@ const path = require("path");
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "ai-bridge-turn-"));
 delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // isolation is the default these tests check
-const { runTurn, lastNeedsApprovalLine, turnNote, OPS_PLAYBOOK } = require("../server/agent.js");
+const { runTurn, lastNeedsApprovalLine, turnNote, OPS_PLAYBOOK, PAY_RULE } = require("../server/agent.js");
 
 let failures = 0;
 const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}`); if (!cond) failures++; };
@@ -20,6 +20,8 @@ const assert = (cond, name) => { console.log(`${cond ? "PASS" : "FAIL"}  ${name}
   assert(lastNeedsApprovalLine("") === null && lastNeedsApprovalLine(null) === null, "lastNeedsApprovalLine: empty is null");
   const note = turnNote({ turn: 2, authorized: null, declined: ["send it", "pay it"] });
   assert(note.startsWith(OPS_PLAYBOOK) && /Additional rules for this run/.test(note) && /turn 2 of an ongoing conversation/.test(note) && /Authorized for this turn: nothing beyond the user's message\./.test(note) && /do not do unless approved again\): send it; pay it\./.test(note), "turnNote: playbook + addendum + envelope");
+  assert(note.includes(PAY_RULE), "turnNote: the money rule is in every turn's system prompt");
+  assert(turnNote({ turn: 4, authorized: "pay the invoice", declined: [] }).includes(PAY_RULE), "turnNote: an authorized payment line does not remove the money rule");
   const note2 = turnNote({ turn: 3, authorized: "send it", declined: [] });
   assert(/Authorized for this turn: send it\./.test(note2) && /approved again\): none\./.test(note2) && /NEEDS APPROVAL: <what>/.test(note2), "turnNote: authorized line, empty declined list, marker instruction");
 

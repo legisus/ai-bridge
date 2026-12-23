@@ -202,6 +202,15 @@ Requirements & notes:
   of `bridge agent` / `bridge channels start` to get the old behaviour back.
   It needs a Claude Code that knows `--setting-sources`. The Codex rung is not
   covered: `codex exec` reads its own configuration.
+- **The agent never moves money.** Its playbook tells every model, on every rung
+  and in every messenger turn, never to click a final Pay / Submit Payment /
+  Place Order / Confirm Purchase / Send Money / Transfer button or to trigger a
+  money movement another way, even when the task says to pay and even after an
+  approval. It prepares everything up to the final confirmation screen, leaves
+  that tab open and reports "stopped before the final payment click"; you make
+  that click. The judge counts that stop as the task done. This is an
+  instruction to a model, not a technical lock: keep reading the report before
+  you trust a payment page.
 - Tag recurring jobs with `--job <name>` (e.g. from cron or a bot) so the journal
   can group them.
 

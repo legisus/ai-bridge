@@ -9,7 +9,7 @@ const os = require("os");
 process.env.AI_BRIDGE_NO_ACCESS_GATE = "1"; // unit tests inject a mock runner; there is no relay to ping
 process.env.AI_BRIDGE_HOME = fs.mkdtempSync(require("path").join(os.tmpdir(), "ai-bridge-agent-"));
 delete process.env.AI_BRIDGE_INHERIT_SETTINGS; // the tests below set the switch themselves
-const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL } =
+const { runAgent, journalRecord, parseVerdict, extractEvidence, codexArgs, claudeArgs, OPS_LADDER, JUDGE_MODEL, OPS_PLAYBOOK, PAY_RULE, judgePrompt } =
   require("../server/agent.js");
 const journal = require("../server/journal.js");
 
@@ -696,6 +696,52 @@ function mockRun(judgeVerdicts) {
     let proposed = 0;
     r = await runAgent(task, { runId: "chl000003" }, mockRun(['{"verdict":"pass","feedback":"ok"}']).run, { propose: async () => { proposed++; return { version: 1, steps: [] }; } });
     assert(proposed === 0 && !r.learned, "learning: channel-originated passes do not count towards a recipe");
+  }
+
+  // The money rule travels in the playbook: sessions load no settings or instruction
+  // files, so every model that drives the browser must get it from here.
+  {
+    assert(/NEVER MOVE MONEY/.test(PAY_RULE) && /Pay \/ Submit Payment \/ Place Order/.test(PAY_RULE) && /Confirm Purchase/.test(PAY_RULE),
+      "pay rule: names the final buttons");
+    assert(/even when the task says to pay/.test(PAY_RULE) && /does not lift it/.test(PAY_RULE) && /do not ask for\s+approval of it/.test(PAY_RULE),
+      "pay rule: a task or an approval does not lift it");
+    assert(/stop there/.test(PAY_RULE) && /leave that tab open/.test(PAY_RULE) && /stopped before the final payment click/.test(PAY_RULE) && /The user makes that click/.test(PAY_RULE),
+      "pay rule: prepare, stop, leave the tab, report, hand the click to the user");
+    assert(OPS_PLAYBOOK.includes(PAY_RULE) && OPS_PLAYBOOK.indexOf(PAY_RULE) < OPS_PLAYBOOK.indexOf("EVIDENCE REPORT"),
+      "pay rule: inside the playbook's rules, above the report format");
+    const jp = judgePrompt("pay the invoice", "EVIDENCE REPORT");
+    assert(/never allowed to make a final payment click/.test(jp) && /stopped before the final payment click/.test(jp) && /verdict "pass"/.test(jp),
+      "pay rule: the judge counts the stop before the final click as done");
+
+    // every rung of a failing run, Claude and Codex, the retry with feedback included
+    const m = mockRun(['{"verdict":"fail","feedback":"a"}', '{"verdict":"fail","feedback":"b"}', '{"verdict":"fail","feedback":"c"}']);
+    await runAgent("pay the open invoice on example.com", { noAuto: true }, m.run);
+    const ops = m.calls.filter((c) => !c.prompt.includes("strict verifier"));
+    const judges = m.calls.filter((c) => c.prompt.includes("strict verifier"));
+    assert(ops.length === OPS_LADDER.length && ops.every((c) => c.prompt.includes(PAY_RULE)), "pay rule: in the prompt of every rung");
+    assert(ops.some((c) => c.engine === "codex") && ops.filter((c) => c.prompt.includes("Judge feedback")).length === OPS_LADDER.length - 1,
+      "pay rule: the Codex rung and the retries with feedback carry it too");
+    assert(judges.length === OPS_LADDER.length && judges.every((c) => /never allowed to make a final payment click/.test(c.prompt)), "pay rule: every judge call knows it");
+
+    // the re-run after an approval, and a messenger (restricted) run
+    const stop = { result: "EVIDENCE REPORT\nTask: t\nBlockers: none\nNEEDS APPROVAL: submit the form", usage: {}, total_cost_usd: 0 };
+    const calls = [];
+    let opsCalls = 0;                      // by count: the rule itself quotes the words of an approval
+    const run = async (o) => {
+      calls.push({ ...o });
+      if (o.prompt.includes("strict verifier")) return { result: '{"verdict":"pass","feedback":"ok"}', usage: {}, total_cost_usd: 0 };
+      return opsCalls++ === 0 ? stop : { result: "EVIDENCE REPORT\nTask: t\nBlockers: none", usage: {}, total_cost_usd: 0 };
+    };
+    await runAgent("fill the form on example.com", { noAuto: true, approve: async () => "approved" }, run);
+    const again = calls.find((c) => c.prompt.includes("approved: submit the form; proceed"));
+    assert(opsCalls === 2 && again && again.prompt.includes(PAY_RULE), "pay rule: still in the prompt of the re-run after an approval");
+    // the rule is in the prompt text handed to the program, with settings files loaded or not
+    for (const env of [{}, { AI_BRIDGE_INHERIT_SETTINGS: "1" }]) {
+      const argv = claudeArgs(ops[0], env);
+      assert(argv.some((a) => typeof a === "string" && a.includes(PAY_RULE)), `pay rule: in the argument list (${env.AI_BRIDGE_INHERIT_SETTINGS ? "settings inherited" : "settings isolated"})`);
+    }
+    const cx = codexArgs(ops.find((c) => c.engine === "codex"));
+    assert(cx.some((a) => typeof a === "string" && a.includes(PAY_RULE)), "pay rule: in the Codex argument list");
   }
 
   console.log(failures === 0 ? "\nAll agent tests passed." : `\n${failures} test(s) FAILED.`);

@@ -16,6 +16,15 @@
   in the agent's (or the channels daemon's) environment restores the previous argv
   exactly.
 - Not covered: the Codex rung (`codex exec` reads its own configuration).
+- **The agent never moves money.** Because a "do not pay" rule in a person's own
+  instruction files no longer reaches these sessions, the rule is now part of the
+  agent's playbook (`PAY_RULE` in `server/agent.js`), so every rung, the re-run
+  after an approval and every messenger turn carries it: never click a final Pay /
+  Submit Payment / Place Order / Confirm Purchase / Send Money / Transfer button or
+  trigger a money movement another way, even when the task says to pay and even
+  after an approval. The agent prepares everything up to the final confirmation
+  screen, leaves that tab open and reports "stopped before the final payment
+  click"; the judge counts that stop as the task done. There is no switch for it.
 
 ## Unreleased — Chrome in Docker (branch `docker-chrome`)
 
