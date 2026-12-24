@@ -91,6 +91,7 @@ function mockRun(judgeVerdicts) {
       "exhausted: ops models ran in ladder order opus->fable->astra");
     const last = m.calls.filter((c) => !c.prompt.includes("strict verifier")).pop();
     assert(last.engine === "codex" && last.effort === "medium", "exhausted: last rung is codex at medium effort");
+    assert(last.model === "gpt-6.3-astra" && OPS_LADDER[OPS_LADDER.length - 1].label === "astra-6.3", "exhausted: the codex rung is gpt-6.3-astra, label astra-6.3");
   }
 
   // 6) malformed judge JSON: one re-ask, then treated as fail
@@ -160,7 +161,7 @@ function mockRun(judgeVerdicts) {
 
   // 8c) codex sandbox: inside the container the container is the sandbox
   {
-    const base = { model: "gpt-6-astra", effort: "medium", cwd: "/w", outPath: "/o", prompt: "p" };
+    const base = { model: "gpt-6.3-astra", effort: "medium", cwd: "/w", outPath: "/o", prompt: "p" };
     const host = codexArgs(base, {});
     assert(host.includes("-s") && host[host.indexOf("-s") + 1] === "workspace-write" && host.includes("sandbox_workspace_write.network_access=true"), "codexArgs: host default keeps workspace-write with network");
     const inContainer = codexArgs(base, { AI_BRIDGE_CODEX_SANDBOX: "container" });
