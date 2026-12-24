@@ -23,8 +23,8 @@ function snippet(cmd = SELF_CMD) {
 **Token saver — default for browser tasks:** for any multi-step browser task, do NOT
 drive the bridge command-by-command from this session. Delegate the whole task to the
 bridge's built-in agent, which runs the mechanical steps on cheaper models and uses the
-strongest model only to judge the result (Opus 5.5 → judge → Fable 5.1 → judge →
-Codex Astra 6 → judge; stops at the first pass; bills to my existing Claude subscription
+strongest model only to judge the result (Opus 5.6 → judge → Fable 5.2 → judge →
+Codex Astra 6.3 → judge; stops at the first pass; bills to my existing Claude subscription
 via headless \`claude -p\`; the Codex rung is skipped with an error if the \`codex\` CLI
 is not installed):
 

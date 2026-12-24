@@ -10,7 +10,7 @@ const s = snippet("node /x/cli.js");
 assert(s.startsWith(HEADING), "snippet starts with the heading");
 assert(s.includes("node /x/cli.js agent \"task description\""), "snippet embeds the CLI path in the agent line");
 assert(s.includes("node /x/cli.js <cmd>"), "snippet embeds the CLI path in the command line");
-assert(/Opus 5\.5 → judge → Fable 5\.1 → judge →\s+Codex Astra 6/.test(s), "snippet names the current ladder");
+assert(/Opus 5\.6 → judge → Fable 5\.2 → judge →\s+Codex Astra 6\.3 → judge/.test(s), "snippet names the current ladder");
 
 const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "bridge-claude-md-")));
 const file = path.join(home, "CLAUDE.md");

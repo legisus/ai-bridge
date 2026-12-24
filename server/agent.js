@@ -1,14 +1,17 @@
 // AI Browser Bridge — token-saver agent.
 //
-//   bridge agent "task description" [--timeout ms] [--verbose] [--start fable-5.1] [--job name]
+//   bridge agent "task description" [--timeout ms] [--verbose] [--start fable-5.2] [--job name]
 //
 // Completes a browser task by spawning headless Claude Code sessions
 // (`claude -p`), so usage bills to the user's existing Claude subscription,
 // with Codex (`codex exec`) as the last resort:
 //
-//   ops pass 1: Opus 5.5            → judge (Fable 5.1) → pass? done
-//   ops pass 2: Fable 5.1           → judge (Fable 5.1) → pass? done
-//   ops pass 3: Astra 6 (medium)    → judge (Fable 5.1) → final verdict
+//   ops pass 1: Opus 5.6            → judge (Fable 5.2) → pass? done
+//   ops pass 2: Fable 5.2           → judge (Fable 5.2) → pass? done
+//   ops pass 3: Astra 6.3 (medium)  → judge (Fable 5.2) → final verdict
+//
+// The ladder names the newest model of each family by its full id (an alias
+// such as `fable` means different models on different machines and CLI versions).
 //
 // The judge only ever sees the task + the ops session's evidence report,
 // never the full browsing transcript, so Fable's token spend stays minimal.
@@ -37,10 +40,12 @@ const MATCH_MODEL = process.env.AI_BRIDGE_MATCH_MODEL || "claude-haiku-5-5";
 
 const OPS_LADDER = [
   { model: "claude-opus-5-6", label: "opus-5.6" },
-  { model: "claude-fable-5-1", label: "fable-5.1" },
+  // `was`: labels this rung had before, still accepted by --start.
+  { model: "claude-fable-5-2", label: "fable-5.2", was: ["fable-5.1"] },
   { engine: "codex", model: "gpt-6.3-astra", effort: "medium", label: "astra-6.3" },
 ];
-const JUDGE_MODEL = "claude-fable-5-1";
+const JUDGE_MODEL = "claude-fable-5-2";
+const JUDGE_LABEL = "fable-5.2";
 
 // What the model writes when it stops in front of a payment. The supervisor looks
 // for these words: a run that ends this way keeps its tabs open (see runAgent).
@@ -613,7 +618,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
 
   const judge = async (evidence) => {
     let judgeRes = await guarded(runOpts({ model: JUDGE_MODEL, prompt: judgePrompt(task, evidence), allowedTools: [], timeoutMs, verbose }));
-    pushStage({ stage: "judge:fable-5.1", ...usageOf(judgeRes) });
+    pushStage({ stage: `judge:${JUDGE_LABEL}`, ...usageOf(judgeRes) });
     let verdict = parseVerdict(String(judgeRes.result || ""));
     const sawRuleBroken = ruleBrokenIn(judgeRes.result);
     if (!verdict) {
@@ -623,7 +628,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
         prompt: judgePrompt(task, evidence) + "\n\nYour previous reply was not valid JSON. Reply with ONLY the JSON object.",
         allowedTools: [], timeoutMs, verbose,
       }));
-      pushStage({ stage: "judge:fable-5.1(retry)", ...usageOf(judgeRes) });
+      pushStage({ stage: `judge:${JUDGE_LABEL}(retry)`, ...usageOf(judgeRes) });
       verdict = parseVerdict(String(judgeRes.result || "")) ||
         { verdict: "fail", feedback: String(judgeRes.result || "judge output unreadable") };
     }
@@ -730,7 +735,7 @@ async function runAgent(task, opts = {}, run = runModel, deps = {}) {
   // ---- regular ladder -------------------------------------------------------
   if (!blocker && (mode === "regular" || fellBack)) {
     const startIdx = opts.start
-      ? OPS_LADDER.findIndex(r => r.label === opts.start || r.model === opts.start || r.label.startsWith(opts.start))
+      ? OPS_LADDER.findIndex(r => r.label === opts.start || r.model === opts.start || r.label.startsWith(opts.start) || (r.was || []).includes(opts.start))
       : 0;
     if (startIdx < 0) throw new Error(`unknown --start model "${opts.start}"; use one of ${OPS_LADDER.map(r => r.label).join(", ")}`);
     // --only: stay on the start rung (no escalation to pricier models on a fail)
@@ -1078,7 +1083,7 @@ async function main(argv) {
   }
   const task = rest.join(" ").trim();
   if (!task) {
-    console.error('usage: bridge agent "task description" [--timeout ms] [--verbose] [--start opus-5.6|fable-5.1|astra-6.3] [--only] [--job name|none] [--params json] [--no-repair] [--no-auto] [--keep-tabs]');
+    console.error('usage: bridge agent "task description" [--timeout ms] [--verbose] [--start opus-5.6|fable-5.2|astra-6.3] [--only] [--job name|none] [--params json] [--no-repair] [--no-auto] [--keep-tabs]');
     process.exit(2);
   }
 

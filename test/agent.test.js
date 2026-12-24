@@ -73,7 +73,7 @@ function mockRun(judgeVerdicts) {
     const m = mockRun(['{"verdict":"fail","feedback":"wrong tab"}', '{"verdict":"pass","feedback":"ok"}']);
     const r = await runAgent("test task", {}, m.run);
     assert(r.verdict.verdict === "pass", "escalation: pass on second rung");
-    assert(m.calls[2].model === "claude-fable-5-1", "escalation: second ops model is fable 5.1");
+    assert(m.calls[2].model === "claude-fable-5-2", "escalation: second ops model is fable 5.2");
     assert(m.calls[2].prompt.includes("wrong tab"), "escalation: judge feedback forwarded to retry");
   }
 
@@ -92,6 +92,20 @@ function mockRun(judgeVerdicts) {
     const last = m.calls.filter((c) => !c.prompt.includes("strict verifier")).pop();
     assert(last.engine === "codex" && last.effort === "medium", "exhausted: last rung is codex at medium effort");
     assert(last.model === "gpt-6.3-astra" && OPS_LADDER[OPS_LADDER.length - 1].label === "astra-6.3", "exhausted: the codex rung is gpt-6.3-astra, label astra-6.3");
+  }
+
+  // 5b) the second rung and the judge are Fable 5.2; --start still takes the rung's old label
+  {
+    const m = mockRun(['{"verdict":"pass","feedback":"ok"}']);
+    const r = await runAgent("test task", { start: "fable-5.1", only: true }, m.run);
+    const ops = m.calls.filter((c) => !c.prompt.includes("strict verifier"));
+    const judges = m.calls.filter((c) => c.prompt.includes("strict verifier"));
+    assert(r.verdict.verdict === "pass" && ops.length === 1 && ops[0].model === "claude-fable-5-2" && OPS_LADDER[1].label === "fable-5.2",
+      "start: the old label fable-5.1 picks the fable 5.2 rung");
+    assert(judges.length === 1 && judges[0].model === "claude-fable-5-2" && JUDGE_MODEL === "claude-fable-5-2", "judge: fable 5.2");
+    let unknown = null;
+    try { await runAgent("test task", { start: "fable-4" }, mockRun([]).run); } catch (e) { unknown = e; }
+    assert(unknown && /unknown --start model/.test(unknown.message), "start: an unknown label is still refused");
   }
 
   // 6) malformed judge JSON: one re-ask, then treated as fail
@@ -631,7 +645,7 @@ function mockRun(judgeVerdicts) {
     assert(ops[0].baseEnv && !("AI_BRIDGE_TELEGRAM_TOKEN" in ops[0].baseEnv) && ops[0].baseEnv.PATH === process.env.PATH, "restricted: baseEnv is scrubbed (no token, PATH kept)");
     assert(ops[0].cwd === cwd && ops[0].env.AI_BRIDGE_OUTBOX === cwd, "restricted: cwd and AI_BRIDGE_OUTBOX point at the outbox");
     assert(ops[0].prompt.includes("NEEDS APPROVAL") && ops[0].prompt.includes("Do not use download"), "restricted: playbook addendum included");
-    assert(progress[0] === "ops:opus-5.6" && progress[1] === "judge:fable-5.1", "restricted: onProgress reports stages in order");
+    assert(progress[0] === "ops:opus-5.6" && progress[1] === "judge:fable-5.2", "restricted: onProgress reports stages in order");
     assert(r.record.source === "channel:telegram", "restricted: source recorded on the journal record");
 
     // codex opt-in
