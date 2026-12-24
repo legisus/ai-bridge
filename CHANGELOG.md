@@ -2,6 +2,9 @@
 
 ## Unreleased — agent settings isolation
 
+- **The browser agent's last rung is Codex `gpt-6.3-astra`** (was `gpt-6-astra`), label
+  `astra-6.3`. `--start astra-6` still picks it: `--start` matches the beginning of a label.
+
 - **The agent's Claude sessions take their permissions from the agent's argument
   list only.** `claude -p` loads the user, project and local settings files like an
   interactive session and adds their permission allow rules to `--allowedTools`, so
