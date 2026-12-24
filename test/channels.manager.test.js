@@ -69,7 +69,7 @@ const { TOKEN, advanceClock, tick, until, fakeAdapter, fakeRunAgent, build } = r
 
     // progress coalescing: first progress message immediately, next within 15 s suppressed
     ra.calls[0].opts.onProgress({ stage: "ops:opus-5.6" });
-    ra.calls[0].opts.onProgress({ stage: "judge:fable-5.1" });
+    ra.calls[0].opts.onProgress({ stage: "judge:fable-5.2" });
     await tick();
     const ackId = a.sent.findIndex((s) => s.text === "⏳ working on it") + 1;
     const pEdits = a.sent.filter((s) => s.type === "edit");

@@ -5,6 +5,12 @@
 - **The browser agent's last rung is Codex `gpt-6.3-astra`** (was `gpt-6-astra`), label
   `astra-6.3`. `--start astra-6` still picks it: `--start` matches the beginning of a label.
 
+- **The browser agent's second rung and its judge are Claude Fable 5.2** (`claude-fable-5-2`,
+  was `claude-fable-5-1`), label `fable-5.2`; the stage names read `judge:fable-5.2`.
+  `--start fable-5.1` still picks the rung: a rung now lists the labels it had before.
+  With the Opus 5.6 first rung and the Codex 6.3 last rung, every rung names the newest
+  model of its family by its full id.
+
 - **The agent's Claude sessions take their permissions from the agent's argument
   list only.** `claude -p` loads the user, project and local settings files like an
   interactive session and adds their permission allow rules to `--allowedTools`, so
